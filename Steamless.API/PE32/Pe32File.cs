@@ -196,26 +196,31 @@ namespace Steamless.API.PE32
         /// <returns></returns>
         public bool HasSection(string name)
         {
-            return this.Sections.Any(s => string.Compare(s.SectionName, name, StringComparison.InvariantCultureIgnoreCase) == 0);
+            return this.Sections != null && this.Sections.Any(s => string.Compare(s.SectionName, name, StringComparison.InvariantCultureIgnoreCase) == 0);
         }
 
         /// <summary>
         /// Obtains a section by its name.
         /// </summary>
-        /// <param name="name"></param>
-        /// <returns></returns>
+        /// <param name="name">The section name.</param>
+        /// <returns>The matching section header, or default if not found.</returns>
         public NativeApi32.ImageSectionHeader32 GetSection(string name)
         {
-            return this.Sections.FirstOrDefault(s => string.Compare(s.SectionName, name, StringComparison.InvariantCultureIgnoreCase) == 0);
+            return this.Sections == null
+                ? default(NativeApi32.ImageSectionHeader32)
+                : this.Sections.FirstOrDefault(s => string.Compare(s.SectionName, name, StringComparison.InvariantCultureIgnoreCase) == 0);
         }
 
         /// <summary>
         /// Obtains the owner section of the given rva.
         /// </summary>
-        /// <param name="rva"></param>
-        /// <returns></returns>
+        /// <param name="rva">The relative virtual address.</param>
+        /// <returns>The owning section header, or default if not found.</returns>
         public NativeApi32.ImageSectionHeader32 GetOwnerSection(uint rva)
         {
+            if (this.Sections == null)
+                return default(NativeApi32.ImageSectionHeader32);
+
             foreach (var s in this.Sections)
             {
                 var size = s.VirtualSize;
@@ -236,6 +241,9 @@ namespace Steamless.API.PE32
         /// <returns></returns>
         public NativeApi32.ImageSectionHeader32 GetOwnerSection(ulong rva)
         {
+            if (this.Sections == null)
+                return default(NativeApi32.ImageSectionHeader32);
+
             foreach (var s in this.Sections)
             {
                 var size = s.VirtualSize;
@@ -269,6 +277,9 @@ namespace Steamless.API.PE32
         /// <returns></returns>
         public byte[] GetSectionData(string name)
         {
+            if (this.Sections == null || this.SectionData == null)
+                return null;
+
             for (var x = 0; x < this.Sections.Count; x++)
             {
                 if (string.Compare(this.Sections[x].SectionName, name, StringComparison.InvariantCultureIgnoreCase) == 0)
@@ -281,10 +292,13 @@ namespace Steamless.API.PE32
         /// <summary>
         /// Gets a sections index by its name.
         /// </summary>
-        /// <param name="name"></param>
-        /// <returns></returns>
+        /// <param name="name">The section name.</param>
+        /// <returns>The zero-based index, or -1 if not found.</returns>
         public int GetSectionIndex(string name)
         {
+            if (this.Sections == null)
+                return -1;
+
             for (var x = 0; x < this.Sections.Count; x++)
             {
                 if (string.Compare(this.Sections[x].SectionName, name, StringComparison.InvariantCultureIgnoreCase) == 0)
@@ -301,16 +315,19 @@ namespace Steamless.API.PE32
         /// <returns>The zero-based index, or -1 if not found.</returns>
         public int GetSectionIndex(NativeApi32.ImageSectionHeader32 section)
         {
-            return this.Sections.IndexOf(section);
+            return this.Sections?.IndexOf(section) ?? -1;
         }
 
         /// <summary>
         /// Removes a section from the files section list.
         /// </summary>
-        /// <param name="section"></param>
-        /// <returns></returns>
+        /// <param name="section">The section header to remove.</param>
+        /// <returns><c>true</c> if removed; otherwise, <c>false</c>.</returns>
         public bool RemoveSection(NativeApi32.ImageSectionHeader32 section)
         {
+            if (this.Sections == null || this.SectionData == null)
+                return false;
+
             var index = this.Sections.IndexOf(section);
             if (index == -1)
                 return false;
