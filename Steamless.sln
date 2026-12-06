@@ -25,6 +25,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Steamless.Unpacker.Variant1
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Steamless.CLI", "Steamless.CLI\Steamless.CLI.csproj", "{D128D7AD-2E6F-43BD-BA36-BEA3B9B77437}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Steamless.Tests", "Steamless.Tests\Steamless.Tests.csproj", "{7F4B1E2A-9D3C-4B8E-A123-456789ABCDEF}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -121,6 +123,14 @@ Global
 		{D128D7AD-2E6F-43BD-BA36-BEA3B9B77437}.Release|Any CPU.Build.0 = Release|Any CPU
 		{D128D7AD-2E6F-43BD-BA36-BEA3B9B77437}.Release|x86.ActiveCfg = Release|Any CPU
 		{D128D7AD-2E6F-43BD-BA36-BEA3B9B77437}.Release|x86.Build.0 = Release|Any CPU
+		{7F4B1E2A-9D3C-4B8E-A123-456789ABCDEF}.Debug|Any CPU.ActiveCfg = Debug|x86
+		{7F4B1E2A-9D3C-4B8E-A123-456789ABCDEF}.Debug|Any CPU.Build.0 = Debug|x86
+		{7F4B1E2A-9D3C-4B8E-A123-456789ABCDEF}.Debug|x86.ActiveCfg = Debug|x86
+		{7F4B1E2A-9D3C-4B8E-A123-456789ABCDEF}.Debug|x86.Build.0 = Debug|x86
+		{7F4B1E2A-9D3C-4B8E-A123-456789ABCDEF}.Release|Any CPU.ActiveCfg = Release|x86
+		{7F4B1E2A-9D3C-4B8E-A123-456789ABCDEF}.Release|Any CPU.Build.0 = Release|x86
+		{7F4B1E2A-9D3C-4B8E-A123-456789ABCDEF}.Release|x86.ActiveCfg = Release|x86
+		{7F4B1E2A-9D3C-4B8E-A123-456789ABCDEF}.Release|x86.Build.0 = Release|x86
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

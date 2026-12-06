@@ -74,7 +74,7 @@ namespace Steamless.Unpacker.Variant30.x64
         /// <param name="type"></param>
         private void Log(string msg, LogMessageType type)
         {
-            this.m_LoggingService.OnAddLogMessage(this, new LogMessageEventArgs(msg, type));
+            this.m_LoggingService?.OnAddLogMessage(this, new LogMessageEventArgs(msg, type));
         }
 
         /// <summary>
@@ -496,7 +496,7 @@ namespace Steamless.Unpacker.Variant30.x64
             {
                 // Zero the DosStubData if desired..
                 if (this.Options.ZeroDosStubData && this.File.DosStubSize > 0)
-                    this.File.DosStubData = Enumerable.Repeat((byte)0, (int)this.File.DosStubSize).ToArray();
+                    this.File.DosStubData = new byte[this.File.DosStubSize];
 
                 // Rebuild the file sections..
                 this.File.RebuildSections(this.Options.DontRealignSections == false);

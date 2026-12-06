@@ -25,9 +25,11 @@
 
 namespace Steamless.Unpacker.Variant20.x86.Classes
 {
+    using System;
     /// <summary>
     /// Steam Stub Variant 2.0 DRM Flags
     /// </summary>
+    [Flags]
     public enum DrmFlags
     {
         /// <summary>

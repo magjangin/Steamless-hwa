@@ -25,27 +25,16 @@
 
 namespace Steamless.CLI
 {
-    using Steamless.API;
     using Steamless.API.Events;
     using Steamless.API.Model;
     using Steamless.API.Services;
     using System;
-    using System.Collections.Concurrent;
     using System.Collections.Generic;
-    using System.Diagnostics;
     using System.IO;
-    using System.Linq;
     using System.Reflection;
 
     internal class Program
     {
-        private static readonly ConcurrentDictionary<string, Assembly> s_AssemblyCache = new ConcurrentDictionary<string, Assembly>(StringComparer.OrdinalIgnoreCase);
-        /// <summary>
-        /// Steamless API Version
-        /// 
-        /// Main define for this is within DataService.cs and should match that value.
-        /// </summary>
-        private static readonly Version SteamlessApiVersion = new Version(1, 0);
 
         /// <summary>
         /// Prints the Steamless header information.
@@ -94,66 +83,7 @@ namespace Steamless.CLI
         /// <returns>A sorted list of initialized plugins.</returns>
         static List<SteamlessPlugin> GetSteamlessPlugins(LoggingService logService)
         {
-            try
-            {
-                // The list of valid plugins..
-                var plugins = new List<SteamlessPlugin>();
-
-                // Build a path to the plugins folder..
-                var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Plugins");
-                if (!Directory.Exists(path))
-                {
-                    Debug.WriteLine($"Plugins directory not found: {path}");
-                    return plugins;
-                }
-
-                // Loop the DLL files and attempt to load them..
-                foreach (var dll in Directory.GetFiles(path, "*.dll"))
-                {
-                    // Skip the Steamless.API.dll file..
-                    if (dll.IndexOf("steamless.api.dll", StringComparison.OrdinalIgnoreCase) >= 0)
-                        continue;
-
-                    try
-                    {
-                        // Load the assembly..
-                        var asm = Assembly.Load(File.ReadAllBytes(dll));
-
-                        // Locate the class inheriting the plugin base..
-                        var baseClass = asm.GetTypes().SingleOrDefault(t => t.BaseType == typeof(SteamlessPlugin));
-                        if (baseClass == null)
-                            continue;
-
-                        // Locate the SteamlessApiVersion attribute on the base class..
-                        var baseAttr = baseClass.GetCustomAttributes(typeof(SteamlessApiVersionAttribute), false);
-                        if (baseAttr.Length == 0)
-                            continue;
-
-                        // Validate the interface version..
-                        var apiVersion = (SteamlessApiVersionAttribute)baseAttr[0];
-                        if (apiVersion.Version != SteamlessApiVersion)
-                            continue;
-
-                        // Create an instance of the plugin..
-                        var plugin = (SteamlessPlugin)Activator.CreateInstance(baseClass);
-                        if (!plugin.Initialize(logService))
-                            continue;
-
-                        plugins.Add(plugin);
-                    }
-                    catch (Exception ex)
-                    {
-                        Debug.WriteLine($"Failed to load plugin {Path.GetFileName(dll)}: {ex.Message}");
-                    }
-                }
-
-                // Order the plugins by their name..
-                return plugins.OrderBy(p => p.Name).ToList();
-            }
-            catch
-            {
-                return new List<SteamlessPlugin>();
-            }
+            return PluginLoader.LoadPlugins(logService);
         }
 
         /// <summary>
@@ -164,45 +94,7 @@ namespace Steamless.CLI
         {
             // AssemblyResolve override to load modules from the Plugins folder..
             AppDomain.CurrentDomain.AssemblyResolve += (sender, e) =>
-            {
-                // Obtain the name of the assembly being loaded..
-                var commaIndex = e.Name.IndexOf(",", StringComparison.InvariantCultureIgnoreCase);
-                var name = commaIndex >= 0 ? e.Name.Substring(0, commaIndex) : e.Name.Replace(".dll", "");
-
-                // Ignore resource assembly loading..
-                if (name.EndsWith(".resources", StringComparison.OrdinalIgnoreCase))
-                    return null;
-
-                return s_AssemblyCache.GetOrAdd(name, key =>
-                {
-                    var execAsm = Assembly.GetExecutingAssembly();
-                    var entryNs = execAsm.EntryPoint?.DeclaringType?.Namespace ?? typeof(Program).Namespace;
-                    var fullName = $"{entryNs}.Embedded.{new AssemblyName(e.Name).Name}.dll";
-
-                    using (var stream = execAsm.GetManifestResourceStream(fullName))
-                    {
-                        // If not embedded try to load from the plugin folder..
-                        if (stream == null)
-                        {
-                            var f = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Plugins", key + ".dll");
-                            return File.Exists(f) ? Assembly.Load(File.ReadAllBytes(f)) : null;
-                        }
-
-                        // Read the full embedded resource stream safely..
-                        var data = new byte[stream.Length];
-                        var offset = 0;
-                        while (offset < data.Length)
-                        {
-                            var read = stream.Read(data, offset, data.Length - offset);
-                            if (read == 0)
-                                break;
-                            offset += read;
-                        }
-
-                        return Assembly.Load(data);
-                    }
-                });
-            };
+                PluginLoader.ResolveAssembly(Assembly.GetExecutingAssembly(), typeof(Program).Namespace, e);
 
             return Program.Run(args);
         }

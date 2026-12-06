@@ -20,6 +20,8 @@
   <PropertyGroup Condition="'$(Configuration)|$(Platform)' == 'Release|x86'">
     <PlatformTarget>x86</PlatformTarget>
     <OutputPath>..\Steamless\bin\x86\Release\Plugins\</OutputPath>
+    <DocumentationFile>..\Steamless\bin\x86\Release\Plugins\Steamless.API.xml</DocumentationFile>
+    <NoWarn>1591</NoWarn>
     <Optimize>true</Optimize>
   </PropertyGroup>
   <ItemGroup>
@@ -28,26 +30,24 @@
     <Reference Include="System" />
     <Reference Include="System.Core" />
     <Reference Include="System.Xaml" />
-    <Reference Include="System.Xml.Linq" />
-    <Reference Include="System.Data.DataSetExtensions" />
     <Reference Include="Microsoft.CSharp" />
-    <Reference Include="System.Data" />
-    <Reference Include="System.Net.Http" />
-    <Reference Include="System.Xml" />
     <Reference Include="WindowsBase" />
   </ItemGroup>
   <ItemGroup>
     <Compile Include="Crypto\AesHelper.cs" />
+    <Compile Include="Crypto\SteamStubCrypto.cs" />
     <Compile Include="Extensions\FileStreamExtensions.cs" />
     <Compile Include="Model\NavigatedEventArgs.cs" />
     <Compile Include="Model\NotifiableModel.cs" />
     <Compile Include="Model\ViewModelBase.cs" />
+    <Compile Include="PE\PeCommon.cs" />
     <Compile Include="PE32\NativeApi32.cs" />
     <Compile Include="PE32\Pe32File.cs" />
     <Compile Include="PE32\Pe32Helpers.cs" />
     <Compile Include="PE64\NativeApi64.cs" />
     <Compile Include="PE64\Pe64File.cs" />
     <Compile Include="PE64\Pe64Helpers.cs" />
+    <Compile Include="Services\PluginLoader.cs" />
     <Compile Include="SteamlessEvents.cs" />
     <Compile Include="Events\LogMessageEventArgs.cs" />
     <Compile Include="Events\LogMessageType.cs" />

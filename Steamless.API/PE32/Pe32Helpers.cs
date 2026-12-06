@@ -25,10 +25,9 @@
 
 namespace Steamless.API.PE32
 {
+    using PE;
     using System;
-    using System.Collections.Generic;
     using System.IO;
-    using System.Linq;
     using System.Runtime.InteropServices;
 
     /// <summary>
@@ -45,30 +44,7 @@ namespace Steamless.API.PE32
         /// <returns></returns>
         public static T GetStructure<T>(byte[] data, int offset = 0)
         {
-            if (data == null)
-                throw new ArgumentNullException(nameof(data));
-            if (offset < 0 || offset >= data.Length)
-                throw new ArgumentOutOfRangeException(nameof(offset));
-
-            var size = Marshal.SizeOf(typeof(T));
-            var copySize = Math.Min(size, data.Length - offset);
-            var ptr = Marshal.AllocHGlobal(size);
-
-            try
-            {
-                if (copySize < size)
-                {
-                    // Zero-initialize unmanaged memory when the source buffer is shorter than the structure..
-                    Marshal.Copy(new byte[size], 0, ptr, size);
-                }
-
-                Marshal.Copy(data, offset, ptr, copySize);
-                return (T)Marshal.PtrToStructure(ptr, typeof(T));
-            }
-            finally
-            {
-                Marshal.FreeHGlobal(ptr);
-            }
+            return PeCommon.GetStructure<T>(data, offset);
         }
 
         /// <summary>
@@ -79,20 +55,7 @@ namespace Steamless.API.PE32
         /// <returns>The serialized byte array.</returns>
         public static byte[] GetStructureBytes<T>(T obj)
         {
-            var size = Marshal.SizeOf(obj);
-            var data = new byte[size];
-            var ptr = Marshal.AllocHGlobal(size);
-
-            try
-            {
-                Marshal.StructureToPtr(obj, ptr, true);
-                Marshal.Copy(ptr, data, 0, size);
-                return data;
-            }
-            finally
-            {
-                Marshal.FreeHGlobal(ptr);
-            }
+            return PeCommon.GetStructureBytes(obj);
         }
 
         /// <summary>
@@ -167,74 +130,7 @@ namespace Steamless.API.PE32
         /// <returns>The zero-based offset of the first match, or -1 if not found.</returns>
         public static long FindPattern(byte[] data, string pattern)
         {
-            if (data == null || string.IsNullOrWhiteSpace(pattern))
-                return -1;
-
-            try
-            {
-                // Trim the pattern from extra whitespace..
-                var trimPattern = pattern.Replace(" ", "").Trim();
-                if (trimPattern.Length == 0 || (trimPattern.Length & 1) != 0)
-                    return -1;
-
-                var patternLen = trimPattern.Length / 2;
-                if (patternLen > data.Length)
-                    return -1;
-
-                var patternData = new byte[patternLen];
-                var patternMask = new bool[patternLen];
-                var firstConcrete = -1;
-
-                for (var i = 0; i < patternLen; i++)
-                {
-                    var c1 = trimPattern[i * 2];
-                    var c2 = trimPattern[i * 2 + 1];
-                    if (c1 == '?' || c2 == '?')
-                    {
-                        patternMask[i] = false;
-                    }
-                    else
-                    {
-                        patternMask[i] = true;
-                        patternData[i] = Convert.ToByte(trimPattern.Substring(i * 2, 2), 16);
-                        if (firstConcrete < 0)
-                            firstConcrete = i;
-                    }
-                }
-
-                // Pattern is all wildcards..
-                if (firstConcrete < 0)
-                    return 0;
-
-                var firstByte = patternData[firstConcrete];
-                var limit = data.Length - patternLen;
-
-                // Scan the given data for our pattern without per-byte allocations..
-                for (var x = 0; x <= limit; x++)
-                {
-                    if (data[x + firstConcrete] != firstByte)
-                        continue;
-
-                    var matched = true;
-                    for (var y = 0; y < patternLen; y++)
-                    {
-                        if (patternMask[y] && patternData[y] != data[x + y])
-                        {
-                            matched = false;
-                            break;
-                        }
-                    }
-
-                    if (matched)
-                        return (uint)x;
-                }
-
-                return -1;
-            }
-            catch
-            {
-                return -1;
-            }
+            return PeCommon.FindPattern(data, pattern);
         }
     }
 }

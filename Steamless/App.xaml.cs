@@ -25,9 +25,8 @@
 
 namespace Steamless
 {
+    using API.Services;
     using System;
-    using System.Collections.Concurrent;
-    using System.IO;
     using System.Reflection;
 
     /// <summary>
@@ -35,8 +34,6 @@ namespace Steamless
     /// </summary>
     public partial class App
     {
-        private static readonly ConcurrentDictionary<string, Assembly> s_AssemblyCache = new ConcurrentDictionary<string, Assembly>(StringComparer.OrdinalIgnoreCase);
-
         /// <summary>
         /// Default Constructor
         /// </summary>
@@ -54,43 +51,7 @@ namespace Steamless
         /// <returns>The resolved assembly, or <c>null</c> if not found.</returns>
         private static Assembly OnAssemblyResolve(object sender, ResolveEventArgs args)
         {
-            // Obtain the name of the assembly being loaded..
-            var commaIndex = args.Name.IndexOf(",", StringComparison.InvariantCultureIgnoreCase);
-            var name = commaIndex >= 0 ? args.Name.Substring(0, commaIndex) : args.Name.Replace(".dll", "");
-
-            // Ignore resource assembly loading..
-            if (name.EndsWith(".resources", StringComparison.OrdinalIgnoreCase))
-                return null;
-
-            return s_AssemblyCache.GetOrAdd(name, key =>
-            {
-                var execAsm = Assembly.GetExecutingAssembly();
-                var entryNs = execAsm.EntryPoint?.DeclaringType?.Namespace ?? typeof(App).Namespace;
-                var fullName = $"{entryNs}.Embedded.{new AssemblyName(args.Name).Name}.dll";
-
-                using (var stream = execAsm.GetManifestResourceStream(fullName))
-                {
-                    // If not embedded try to load from the plugin folder..
-                    if (stream == null)
-                    {
-                        var file = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Plugins", key + ".dll");
-                        return File.Exists(file) ? Assembly.Load(File.ReadAllBytes(file)) : null;
-                    }
-
-                    // Read the full embedded resource stream safely..
-                    var data = new byte[stream.Length];
-                    var offset = 0;
-                    while (offset < data.Length)
-                    {
-                        var read = stream.Read(data, offset, data.Length - offset);
-                        if (read == 0)
-                            break;
-                        offset += read;
-                    }
-
-                    return Assembly.Load(data);
-                }
-            });
+            return PluginLoader.ResolveAssembly(Assembly.GetExecutingAssembly(), typeof(App).Namespace, args);
         }
     }
 }

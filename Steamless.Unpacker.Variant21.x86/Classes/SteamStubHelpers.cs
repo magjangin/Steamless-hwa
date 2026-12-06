@@ -25,118 +25,29 @@
 
 namespace Steamless.Unpacker.Variant21.x86.Classes
 {
-    using System;
+    using Steamless.API.Crypto;
 
+    /// <summary>
+    /// Delegates SteamStub XOR and XTEA decryption operations to <see cref="SteamStubCrypto"/>.
+    /// </summary>
     public static class SteamStubHelpers
     {
         /// <summary>
         /// Xor decrypts the given data starting with the given key, if any.
-        /// 
-        /// @note    If no key is given (0) then the first key is read from the first
-        ///          4 bytes inside of the data given.
         /// </summary>
-        /// <param name="data">The data to xor decode.</param>
-        /// <param name="size">The size of the data to decode.</param>
-        /// <param name="key">The starting xor key to decode with.</param>
-        /// <returns></returns>
         public static uint SteamXor(ref byte[] data, uint size, uint key = 0)
-        {
-            if (data == null || size < 4)
-                return key;
-
-            var limit = Math.Min(size, (uint)data.Length) & ~3u;
-            var offset = (uint)0;
-
-            // Read the first key as the base xor key if we had none given..
-            if (key == 0)
-            {
-                offset += 4;
-                key = BitConverter.ToUInt32(data, 0);
-            }
-
-            // Decode the data in-place without per-iteration byte[] allocations..
-            for (var x = offset; x < limit; x += 4)
-            {
-                var val = BitConverter.ToUInt32(data, (int)x);
-                var decoded = val ^ key;
-                data[x + 0] = (byte)decoded;
-                data[x + 1] = (byte)(decoded >> 8);
-                data[x + 2] = (byte)(decoded >> 16);
-                data[x + 3] = (byte)(decoded >> 24);
-
-                key = val;
-            }
-
-            return key;
-        }
+            => SteamStubCrypto.SteamXor(ref data, size, key);
 
         /// <summary>
-        /// The second pass of decryption for the SteamDRMP.dll file.
-        /// 
-        /// @note    The encryption method here is known as XTEA.
+        /// The second pass of decryption for the SteamDRMP.dll file (XTEA).
         /// </summary>
-        /// <param name="res">The result value buffer to write our returns to.</param>
-        /// <param name="keys">The keys used for the decryption.</param>
-        /// <param name="v1">The first value to decrypt from.</param>
-        /// <param name="v2">The second value to decrypt from.</param>
-        /// <param name="n">The number of passes to crypt the data with.</param>
         public static void SteamDrmpDecryptPass2(ref uint[] res, uint[] keys, uint v1, uint v2, uint n = 32)
-        {
-            const uint delta = 0x9E3779B9;
-            const uint mask = 0xFFFFFFFF;
-            var sum = (delta * n) & mask;
-
-            for (var x = 0; x < n; x++)
-            {
-                v2 = (v2 - (((v1 << 4 ^ v1 >> 5) + v1) ^ (sum + keys[sum >> 11 & 3]))) & mask;
-                sum = (sum - delta) & mask;
-                v1 = (v1 - (((v2 << 4 ^ v2 >> 5) + v2) ^ (sum + keys[sum & 3]))) & mask;
-            }
-
-            res[0] = v1;
-            res[1] = v2;
-        }
+            => SteamStubCrypto.SteamDrmpDecryptPass2(ref res, keys, v1, v2, n);
 
         /// <summary>
         /// The first pass of the decryption for the SteamDRMP.dll file.
-        /// 
-        /// @note    The encryption method here is known as XTEA. It is modded to include
-        ///          some basic xor'ing.
         /// </summary>
-        /// <param name="data">The data to decrypt.</param>
-        /// <param name="size">The size of the data to decrypt.</param>
-        /// <param name="keys">The keys used for the decryption.</param>
         public static void SteamDrmpDecryptPass1(ref byte[] data, uint size, uint[] keys)
-        {
-            if (data == null || keys == null || keys.Length < 4 || size < 8)
-                return;
-
-            var limit = Math.Min(size, (uint)data.Length) & ~7u;
-            var v1 = (uint)0x55555555;
-            var v2 = (uint)0x55555555;
-            var res = new uint[2];
-
-            for (var x = 0u; x < limit; x += 8)
-            {
-                var d1 = BitConverter.ToUInt32(data, (int)x + 0);
-                var d2 = BitConverter.ToUInt32(data, (int)x + 4);
-
-                SteamDrmpDecryptPass2(ref res, keys, d1, d2);
-
-                var out1 = res[0] ^ v1;
-                var out2 = res[1] ^ v2;
-                data[x + 0] = (byte)out1;
-                data[x + 1] = (byte)(out1 >> 8);
-                data[x + 2] = (byte)(out1 >> 16);
-                data[x + 3] = (byte)(out1 >> 24);
-                data[x + 4] = (byte)out2;
-                data[x + 5] = (byte)(out2 >> 8);
-                data[x + 6] = (byte)(out2 >> 16);
-                data[x + 7] = (byte)(out2 >> 24);
-
-                v1 = d1;
-                v2 = d2;
-            }
-        }
+            => SteamStubCrypto.SteamDrmpDecryptPass1(ref data, size, keys);
     }
 }

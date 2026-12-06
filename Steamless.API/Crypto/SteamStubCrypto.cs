@@ -1,0 +1,135 @@
+/**
+ * Steamless - Copyright (c) 2015 - 2024 atom0s [atom0s@live.com]
+ *
+ * This work is licensed under the Creative Commons Attribution-NonCommercial-NoDerivatives 4.0 International License.
+ * To view a copy of this license, visit http://creativecommons.org/licenses/by-nc-nd/4.0/ or send a letter to
+ * Creative Commons, PO Box 1866, Mountain View, CA 94042, USA.
+ *
+ * By using Steamless, you agree to the above license and its terms.
+ *
+ *      Attribution - You must give appropriate credit, provide a link to the license and indicate if changes were
+ *                    made. You must do so in any reasonable manner, but not in any way that suggests the licensor
+ *                    endorses you or your use.
+ *
+ *   Non-Commercial - You may not use the material (Steamless) for commercial purposes.
+ *
+ *   No-Derivatives - If you remix, transform, or build upon the material (Steamless), you may not distribute the
+ *                    modified material. You are, however, allowed to submit the modified works back to the original
+ *                    Steamless project in attempt to have it added to the original project.
+ *
+ * You may not apply legal terms or technological measures that legally restrict others
+ * from doing anything the license permits.
+ *
+ * No warranties are given.
+ */
+
+namespace Steamless.API.Crypto
+{
+    using System;
+
+    /// <summary>
+    /// Shared SteamStub XOR and XTEA decryption primitives used by Steamless unpacker plugins.
+    /// </summary>
+    public static class SteamStubCrypto
+    {
+        /// <summary>
+        /// XOR-decrypts the given data in-place starting with the given key, or the first 4 bytes if <paramref name="key"/> is 0.
+        /// </summary>
+        /// <param name="data">The buffer to XOR decode in-place.</param>
+        /// <param name="size">The number of bytes to decode.</param>
+        /// <param name="key">The initial XOR key, or 0 to read it from the first 4 bytes of <paramref name="data"/>.</param>
+        /// <returns>The final XOR key after processing.</returns>
+        public static uint SteamXor(ref byte[] data, uint size, uint key = 0)
+        {
+            if (data == null || size < 4)
+                return key;
+
+            var limit = Math.Min(size, (uint)data.Length) & ~3u;
+            var offset = 0u;
+
+            if (key == 0)
+            {
+                offset += 4;
+                key = BitConverter.ToUInt32(data, 0);
+            }
+
+            for (var x = offset; x < limit; x += 4)
+            {
+                var val = BitConverter.ToUInt32(data, (int)x);
+                var decoded = val ^ key;
+                data[x + 0] = (byte)decoded;
+                data[x + 1] = (byte)(decoded >> 8);
+                data[x + 2] = (byte)(decoded >> 16);
+                data[x + 3] = (byte)(decoded >> 24);
+
+                key = val;
+            }
+
+            return key;
+        }
+
+        /// <summary>
+        /// Performs the XTEA block decryption pass for SteamDRMP payloads.
+        /// </summary>
+        /// <param name="res">The 2-element output buffer.</param>
+        /// <param name="keys">The 4-element XTEA key schedule.</param>
+        /// <param name="v1">The first 32-bit block word.</param>
+        /// <param name="v2">The second 32-bit block word.</param>
+        /// <param name="n">The number of Feistel rounds (default 32).</param>
+        public static void SteamDrmpDecryptPass2(ref uint[] res, uint[] keys, uint v1, uint v2, uint n = 32)
+        {
+            const uint delta = 0x9E3779B9;
+            const uint mask = 0xFFFFFFFF;
+            var sum = (delta * n) & mask;
+
+            for (var x = 0; x < n; x++)
+            {
+                v2 = (v2 - (((v1 << 4 ^ v1 >> 5) + v1) ^ (sum + keys[sum >> 11 & 3]))) & mask;
+                sum = (sum - delta) & mask;
+                v1 = (v1 - (((v2 << 4 ^ v2 >> 5) + v2) ^ (sum + keys[sum & 3]))) & mask;
+            }
+
+            res[0] = v1;
+            res[1] = v2;
+        }
+
+        /// <summary>
+        /// Decrypts a SteamDRMP payload buffer in-place using modified XTEA CBC/XOR chaining.
+        /// </summary>
+        /// <param name="data">The buffer to decrypt in-place.</param>
+        /// <param name="size">The number of bytes to decrypt.</param>
+        /// <param name="keys">The 4-element XTEA key schedule.</param>
+        public static void SteamDrmpDecryptPass1(ref byte[] data, uint size, uint[] keys)
+        {
+            if (data == null || keys == null || keys.Length < 4 || size < 8)
+                return;
+
+            var limit = Math.Min(size, (uint)data.Length) & ~7u;
+            var v1 = 0x55555555u;
+            var v2 = 0x55555555u;
+            var res = new uint[2];
+
+            for (var x = 0u; x < limit; x += 8)
+            {
+                var d1 = BitConverter.ToUInt32(data, (int)x + 0);
+                var d2 = BitConverter.ToUInt32(data, (int)x + 4);
+
+                SteamDrmpDecryptPass2(ref res, keys, d1, d2);
+
+                var out1 = res[0] ^ v1;
+                var out2 = res[1] ^ v2;
+                data[x + 0] = (byte)out1;
+                data[x + 1] = (byte)(out1 >> 8);
+                data[x + 2] = (byte)(out1 >> 16);
+                data[x + 3] = (byte)(out1 >> 24);
+                data[x + 4] = (byte)out2;
+                data[x + 5] = (byte)(out2 >> 8);
+                data[x + 6] = (byte)(out2 >> 16);
+                data[x + 7] = (byte)(out2 >> 24);
+
+                v1 = d1;
+                v2 = d2;
+            }
+        }
+    }
+}

@@ -25,9 +25,11 @@
 
 namespace Steamless.Unpacker.Variant31.x86.Classes
 {
+    using System;
     /// <summary>
     /// Steam Stub Variant 3.1 DRM Flags
     /// </summary>
+    [Flags]
     public enum SteamStubDrmFlags
     {
         NoModuleVerification = 0x02,

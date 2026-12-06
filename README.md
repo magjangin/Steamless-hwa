@@ -22,6 +22,7 @@ Steamless는 컴파일된 실행 파일(PE32/PE64)에서 SteamStub DRM을 언팩
 - **Steamless.CLI**: CLI 명령줄 기반 언팩 도구입니다.
 - **Steamless.API**: 커스텀 플러그인 개발을 위한 코어 API 라이브러리입니다.
 - **Steamless.Unpacker.Variant***: 기본으로 탑재된 SteamStub 언팩 알고리즘 구현체들입니다.
+- **Steamless.Tests**: 코어 API(AES 복호화, 패턴 스캔, PE 파싱, SteamStub 암호화, 옵션 모델) 검증용 단위 테스트 프로젝트입니다.
 - **ExamplePlugin**: Steamless API를 활용한 플러그인 예제 프로젝트입니다.
 
 ---

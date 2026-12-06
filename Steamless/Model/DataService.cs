@@ -25,13 +25,10 @@
 
 namespace Steamless.Model
 {
-    using API;
     using API.Model;
+    using API.Services;
     using System;
     using System.Collections.Generic;
-    using System.Diagnostics;
-    using System.IO;
-    using System.Linq;
     using System.Reflection;
     using System.Threading.Tasks;
     using System.Windows;
@@ -39,11 +36,6 @@ namespace Steamless.Model
 
     public class DataService : IDataService
     {
-        /// <summary>
-        /// The Steamless API version supported by this host.
-        /// </summary>
-        private static readonly Version SteamlessApiVersion = new Version(1, 0);
-
         /// <summary>
         /// Obtains the version of Steamless.
         /// </summary>
@@ -64,89 +56,24 @@ namespace Steamless.Model
         /// <summary>
         /// Obtains a list of available Steamless plugins.
         /// </summary>
-        /// <returns></returns>
+        /// <returns>A task containing the initialized plugin list.</returns>
         public Task<List<SteamlessPlugin>> GetSteamlessPlugins()
         {
             return Task.Run(() =>
+            {
+                try
                 {
-                    try
-                    {
-                        // Obtain the view model locator..
-                        var vml = Application.Current.FindResource("ViewModelLocator") as ViewModelLocator;
-                        if (vml == null)
-                            throw new Exception("Failed to obtain ViewModelLocator.");
-
-                        // The list of valid plugins..
-                        var plugins = new List<SteamlessPlugin>();
-
-                        // Build a path to the plugins folder..
-                        var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Plugins");
-                        if (!Directory.Exists(path))
-                        {
-                            Debug.WriteLine($"Plugins directory not found: {path}");
-                            return plugins;
-                        }
-
-                        // Loop the DLL files and attempt to load them..
-                        foreach (var dll in Directory.GetFiles(path, "*.dll"))
-                        {
-                            // Skip the Steamless.API.dll file..
-                            if (dll.ToLower().Contains("steamless.api.dll"))
-                                continue;
-
-                            try
-                            {
-                                // Load the assembly..
-                                var asm = Assembly.Load(File.ReadAllBytes(dll));
-
-                                // Locate the class inheriting the plugin base..
-                                var baseClass = asm.GetTypes().SingleOrDefault(t => t.BaseType == typeof(SteamlessPlugin));
-                                if (baseClass == null)
-                                {
-                                    Debug.WriteLine($"Failed to load plugin; could not find SteamlessPlugin base class. ({Path.GetFileName(dll)})");
-                                    continue;
-                                }
-
-                                // Locate the SteamlessApiVersion attribute on the base class..
-                                var baseAttr = baseClass.GetCustomAttributes(typeof(SteamlessApiVersionAttribute), false);
-                                if (baseAttr.Length == 0)
-                                {
-                                    Debug.WriteLine($"Failed to load plugin; could not find SteamlessApiVersion attribute. ({Path.GetFileName(dll)})");
-                                    continue;
-                                }
-
-                                // Validate the interface version..
-                                var apiVersion = (SteamlessApiVersionAttribute)baseAttr[0];
-                                if (apiVersion.Version != SteamlessApiVersion)
-                                {
-                                    Debug.WriteLine($"Failed to load plugin; invalid API version is being used. ({Path.GetFileName(dll)})");
-                                    continue;
-                                }
-
-                                // Create an instance of the plugin..
-                                var plugin = (SteamlessPlugin)Activator.CreateInstance(baseClass);
-                                if (!plugin.Initialize(vml.LoggingService))
-                                {
-                                    Debug.WriteLine($"Failed to load plugin; plugin failed to initialize. ({Path.GetFileName(dll)})");
-                                    continue;
-                                }
-
-                                plugins.Add(plugin);
-                            }
-                            catch
-                            {
-                                Debug.WriteLine($"Failed to load DLL as a Steamless plugin: ({Path.GetFileName(dll)})");
-                            }
-                        }
-
-                        // Order the plugins by their name..
-                        return plugins.OrderBy(p => p.Name).ToList();
-                    }
-                    catch
-                    {
+                    var vml = Application.Current?.FindResource("ViewModelLocator") as ViewModelLocator;
+                    if (vml == null)
                         return new List<SteamlessPlugin>();
-                    }
-                });
+
+                    return PluginLoader.LoadPlugins(vml.LoggingService);
+                }
+                catch
+                {
+                    return new List<SteamlessPlugin>();
+                }
+            });
         }
     }
 }

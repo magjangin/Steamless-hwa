@@ -14,12 +14,17 @@
   ```powershell
   & "C:\Program Files\Microsoft Visual Studio\18\Community\MSBuild\Current\Bin\MSBuild.exe" Steamless.sln /p:Configuration=Release /t:Rebuild /m /v:minimal
   ```
-- **출력 경로**: `Steamless\bin\x86\Release\` (`Steamless.exe`, `Steamless.CLI.exe`, `Plugins\*.dll`)
+- **테스트 실행**:
+  ```powershell
+  .\Steamless.Tests\bin\x86\Release\Steamless.Tests.exe
+  ```
+- **출력 경로**: `Steamless\bin\x86\Release\` (`Steamless.exe`, `Steamless.CLI.exe`, `Plugins\*.dll`, `Plugins\Steamless.API.xml`)
 
 ## 3. 프로젝트 구조 및 역할
-- `Steamless.API`: PE32/PE64 파서(`Pe32File`, `Pe64File`), 구조체 마샬링/패턴 스캐너(`Pe32Helpers`, `Pe64Helpers`), AES 복호화(`AesHelper`), 플러그인 인터페이스(`SteamlessPlugin`), 로깅 서비스(`LoggingService`).
+- `Steamless.API`: PE32/PE64 파서(`Pe32File`, `Pe64File`), 공용 마샬링/패턴 스캐너(`PeCommon`, `Pe32Helpers`, `Pe64Helpers`), 암호화(`AesHelper`, `SteamStubCrypto`), 공용 플러그인 로더(`PluginLoader`), 플러그인 인터페이스(`SteamlessPlugin`), 로깅 서비스(`LoggingService`).
 - `Steamless`: WPF GUI 애플리케이션 (`MainWindowViewModel`, `DataService`, `GridViewColumnWidthFromItemsBehavior`, `AutomaticPlugin`, `Model\Tasks\*`).
 - `Steamless.CLI`: 자동화용 명령줄 도구 (`Program.cs`).
+- `Steamless.Tests`: 핵심 API 단위 테스트 러너 (`Program.cs`).
 - `Steamless.Unpacker.Variant10.x86` ~ `Variant31.x64`: SteamStub 배리언트별 언패커 플러그인 7종.
 - `ExamplePlugin`: 커스텀 플러그인 작성 예제.
 

@@ -78,7 +78,7 @@ namespace Steamless.Unpacker.Variant21.x86
         /// <param name="type"></param>
         private void Log(string msg, LogMessageType type)
         {
-            this.m_LoggingService.OnAddLogMessage(this, new LogMessageEventArgs(msg, type));
+            this.m_LoggingService?.OnAddLogMessage(this, new LogMessageEventArgs(msg, type));
         }
 
         /// <summary>
@@ -279,12 +279,12 @@ namespace Steamless.Unpacker.Variant21.x86
                 Array.Copy(this.File.FileData, drmpAddr, drmpData, 0, drmpSize);
 
                 // Obtain the XTea encryption keys..
-                var xteyKeys = new uint[(this.PayloadData.Length - this.StubHeader.XTeaKeys) / 4];
+                var xteaKeys = new uint[(this.PayloadData.Length - this.StubHeader.XTeaKeys) / 4];
                 for (var x = 0; x < (this.PayloadData.Length - this.StubHeader.XTeaKeys) / 4; x++)
-                    xteyKeys[x] = BitConverter.ToUInt32(this.PayloadData, (int)this.StubHeader.XTeaKeys + (x * 4));
+                    xteaKeys[x] = BitConverter.ToUInt32(this.PayloadData, (int)this.StubHeader.XTeaKeys + (x * 4));
 
                 // Decrypt the file data..
-                SteamStubHelpers.SteamDrmpDecryptPass1(ref drmpData, drmpSize, xteyKeys);
+                SteamStubHelpers.SteamDrmpDecryptPass1(ref drmpData, drmpSize, xteaKeys);
                 this.SteamDrmpData = drmpData;
 
                 try
@@ -465,7 +465,7 @@ namespace Steamless.Unpacker.Variant21.x86
             {
                 // Zero the DosStubData if desired..
                 if (this.Options.ZeroDosStubData && this.File.DosStubSize > 0)
-                    this.File.DosStubData = Enumerable.Repeat((byte)0, (int)this.File.DosStubSize).ToArray();
+                    this.File.DosStubData = new byte[this.File.DosStubSize];
 
                 // Rebuild the file sections..
                 this.File.RebuildSections(this.Options.DontRealignSections == false);
