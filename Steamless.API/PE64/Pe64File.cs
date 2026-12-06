@@ -90,16 +90,21 @@ namespace Steamless.API.PE64
             if (!this.DosHeader.IsValid)
                 return false;
 
+            // Validate e_lfanew before reading NT headers or computing DosStubSize..
+            var dosHeaderSize = Marshal.SizeOf(typeof(NativeApi64.ImageDosHeader64));
+            if (this.DosHeader.e_lfanew < dosHeaderSize || this.DosHeader.e_lfanew > this.FileData.Length - Marshal.SizeOf(typeof(NativeApi64.ImageNtHeaders64)))
+                return false;
+
             // Read the file NT headers..
             this.NtHeaders = Pe64Helpers.GetStructure<NativeApi64.ImageNtHeaders64>(this.FileData, this.DosHeader.e_lfanew);
             if (!this.NtHeaders.IsValid)
                 return false;
 
-            // Read and store the dos header if it exists..
-            this.DosStubSize = (uint)(this.DosHeader.e_lfanew - Marshal.SizeOf(typeof(NativeApi64.ImageDosHeader64)));
+            // Read and store the dos stub if it exists..
+            this.DosStubSize = (uint)(this.DosHeader.e_lfanew - dosHeaderSize);
             if (this.DosStubSize > 0)
             {
-                this.DosStubOffset = (uint)Marshal.SizeOf(typeof(NativeApi64.ImageDosHeader64));
+                this.DosStubOffset = (uint)dosHeaderSize;
                 this.DosStubData = new byte[this.DosStubSize];
                 Array.Copy(this.FileData, (int)this.DosStubOffset, this.DosStubData, 0, (int)this.DosStubSize);
             }
@@ -110,21 +115,29 @@ namespace Steamless.API.PE64
                 var section = Pe64Helpers.GetSection(this.FileData, x, this.DosHeader, this.NtHeaders);
                 this.Sections.Add(section);
 
+                if (section.PointerToRawData > (uint)this.FileData.Length || section.SizeOfRawData > (uint)this.FileData.Length - section.PointerToRawData)
+                    return false;
+
                 // Get the sections data..
-                var sectionData = new byte[this.GetAlignment(section.SizeOfRawData, this.NtHeaders.OptionalHeader.FileAlignment)];
-                Array.Copy(this.FileData, section.PointerToRawData, sectionData, 0, section.SizeOfRawData);
+                var alignedSize = this.GetAlignment(section.SizeOfRawData, this.NtHeaders.OptionalHeader.FileAlignment);
+                var sectionData = new byte[Math.Max(alignedSize, section.SizeOfRawData)];
+                if (section.SizeOfRawData > 0)
+                    Array.Copy(this.FileData, section.PointerToRawData, sectionData, 0, section.SizeOfRawData);
                 this.SectionData.Add(sectionData);
             }
 
             try
             {
                 // Obtain the file overlay if one exists..
-                var lastSection = this.Sections.Last();
-                var fileSize = lastSection.SizeOfRawData + lastSection.PointerToRawData;
-                if (fileSize < this.FileData.Length)
+                if (this.Sections.Count > 0)
                 {
-                    this.OverlayData = new byte[this.FileData.Length - fileSize];
-                    Array.Copy(this.FileData, fileSize, this.OverlayData, 0, this.FileData.Length - fileSize);
+                    var lastSection = this.Sections.Last();
+                    var fileSize = lastSection.SizeOfRawData + lastSection.PointerToRawData;
+                    if (fileSize < this.FileData.Length)
+                    {
+                        this.OverlayData = new byte[this.FileData.Length - fileSize];
+                        Array.Copy(this.FileData, fileSize, this.OverlayData, 0, this.FileData.Length - fileSize);
+                    }
                 }
             }
             catch
@@ -138,6 +151,8 @@ namespace Steamless.API.PE64
                 // Get the file offset to the Tls data..
                 var tls = this.NtHeaders.OptionalHeader.TLSTable;
                 var addr = this.GetFileOffsetFromRva(tls.VirtualAddress);
+                if (addr >= (ulong)this.FileData.Length)
+                    return true;
 
                 // Read the Tls directory..
                 this.TlsDirectory = Pe64Helpers.GetStructure<NativeApi64.ImageTlsDirectory64>(this.FileData, (int)addr);
@@ -149,9 +164,9 @@ namespace Steamless.API.PE64
                 addr = this.GetRvaFromVa(this.TlsDirectory.AddressOfCallBacks);
                 addr = this.GetFileOffsetFromRva(addr);
 
-                // Loop until we hit a null pointer..
+                // Loop until we hit a null pointer or reach end of file data..
                 var count = 0;
-                while (true)
+                while (addr + (ulong)(count * 8) + 8 <= (ulong)this.FileData.Length)
                 {
                     var callback = BitConverter.ToUInt64(this.FileData, (int)addr + (count * 8));
                     if (callback == 0)
@@ -168,10 +183,10 @@ namespace Steamless.API.PE64
         /// <summary>
         /// Determines if the current file is 64bit.
         /// </summary>
-        /// <returns></returns>
+        /// <returns><c>true</c> if the PE machine type is x64; otherwise, <c>false</c>.</returns>
         public bool IsFile64Bit()
         {
-            return (this.NtHeaders.FileHeader.Machine & (uint)NativeApi64.MachineType.X64) == (uint)NativeApi64.MachineType.X64;
+            return this.NtHeaders.FileHeader.Machine == (ushort)NativeApi64.MachineType.X64;
         }
 
         /// <summary>
@@ -241,7 +256,7 @@ namespace Steamless.API.PE64
         /// <returns></returns>
         public byte[] GetSectionData(int index)
         {
-            if (index < 0 || index > this.Sections.Count)
+            if (index < 0 || index >= this.Sections.Count)
                 return null;
 
             return this.SectionData[index];
@@ -280,10 +295,10 @@ namespace Steamless.API.PE64
         }
 
         /// <summary>
-        /// Gets a sections index by its name.
+        /// Gets a section's index by its header.
         /// </summary>
-        /// <param name="section"></param>
-        /// <returns></returns>
+        /// <param name="section">The section header to locate.</param>
+        /// <returns>The zero-based index, or -1 if not found.</returns>
         public int GetSectionIndex(NativeApi64.ImageSectionHeader64 section)
         {
             return this.Sections.IndexOf(section);
@@ -309,11 +324,13 @@ namespace Steamless.API.PE64
         /// <summary>
         /// Rebuilds the sections by aligning them as needed. Updates the Nt headers to
         /// correct the new SizeOfImage after alignment is completed.
-        /// 
-        /// <param name="realign"></param>
         /// </summary>
+        /// <param name="realign">Whether to realign section virtual/raw sizes and offsets.</param>
         public void RebuildSections(bool realign = true)
         {
+            if (this.Sections.Count == 0)
+                return;
+
             for (var x = 0; x < this.Sections.Count; x++)
             {
                 // Obtain the current section and realign the data..
@@ -366,6 +383,9 @@ namespace Steamless.API.PE64
         /// <returns></returns>
         public ulong GetAlignment(ulong val, ulong align)
         {
+            if (align == 0)
+                return val;
+
             return (((val + align - 1) / align) * align);
         }
 

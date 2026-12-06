@@ -28,8 +28,12 @@ namespace Steamless.API.Model
     using Services;
     using System;
 
+    /// <summary>
+    /// Base class for all Steamless unpacker plugins.
+    /// </summary>
     public abstract class SteamlessPlugin : IDisposable
     {
+        private static readonly Version s_DefaultVersion = new Version(1, 0, 0, 0);
         /// <summary>
         /// Gets the author of this plugin.
         /// </summary>
@@ -48,15 +52,7 @@ namespace Steamless.API.Model
         /// <summary>
         /// Gets the version of this plugin.
         /// </summary>
-        public virtual Version Version => new Version(1, 0, 0, 0);
-
-        /// <summary>
-        /// Deconstructor
-        /// </summary>
-        ~SteamlessPlugin()
-        {
-            this.Dispose(false);
-        }
+        public virtual Version Version => s_DefaultVersion;
 
         /// <summary>
         /// IDisposable implementation.
@@ -108,11 +104,8 @@ namespace Steamless.API.Model
         }
 
         /// <summary>
-        /// Returns a string that represents the current object.
+        /// Gets the combined display name and description of this plugin.
         /// </summary>
-        /// <returns>
-        /// A string that represents the current object.
-        /// </returns>
         public string DisplayName => this.Name + " - " + this.Description;
     }
 }

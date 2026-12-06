@@ -51,9 +51,9 @@ namespace Steamless.ViewModel
         private readonly IDataService m_DataService;
 
         /// <summary>
-        /// Internal thread used to process tasks.
+        /// Indicates whether an unpack operation is currently running.
         /// </summary>
-        private Thread m_TaskThread;
+        private int m_IsUnpacking;
 
         /// <summary>
         /// Default Constructor
@@ -109,91 +109,92 @@ namespace Steamless.ViewModel
             this.CurrentTask = new StatusTask("초기화 중...");
             this.SteamlessVersion = await this.m_DataService.GetSteamlessVersion();
 
-            // Load the Steamless plugins..
-            this.Tasks.Add(new LoadPluginsTask());
+            // Queue startup tasks in execution order..
+            var startupTasks = new BaseTask[]
+            {
+                new LoadPluginsTask(),
+                new StartSteamlessTask()
+            };
 
-            // Start the application..
-            this.Tasks.Add(new StartSteamlessTask());
+            foreach (var t in startupTasks)
+                this.Tasks.Add(t);
 
-            // Start the tasks thread..
-            if (this.m_TaskThread != null)
-                return;
-            this.m_TaskThread = new Thread(this.ProcessTasksThread) { IsBackground = true };
-            this.m_TaskThread.Start();
+            await this.ProcessStartupTasksAsync(startupTasks);
         }
 
         /// <summary>
-        /// Thread callback to process application tasks.
+        /// Processes startup tasks sequentially without background polling.
         /// </summary>
-        private async void ProcessTasksThread()
+        private async Task ProcessStartupTasksAsync(BaseTask[] startupTasks)
         {
-            while (Interlocked.CompareExchange(ref this.m_TaskThread, null, null) != null && this.State != ApplicationState.Closing)
+            foreach (var task in startupTasks)
             {
-                // Obtain a task from the task list..
-                if (this.Tasks.TryTake(out var task))
-                {
-                    this.CurrentTask = task;
-                    await this.CurrentTask.StartTask();
-                }
-                else
-                {
-                    // No tasks left, set application to a running state..
-                    if (this.State == ApplicationState.Initializing)
-                        this.State = ApplicationState.Running;
-                }
+                if (this.State == ApplicationState.Closing)
+                    return;
 
-                Thread.Sleep(200);
+                this.CurrentTask = task;
+                await this.CurrentTask.StartTask();
             }
+
+            if (this.State == ApplicationState.Initializing)
+                this.State = ApplicationState.Running;
         }
 
         /// <summary>
         /// Adds a message to the message log.
         /// </summary>
-        /// <param name="sender"></param>
-        /// <param name="e"></param>
+        /// <param name="sender">The log message source.</param>
+        /// <param name="e">The log message event arguments.</param>
         private void AddLogMessage(object sender, LogMessageEventArgs e)
         {
+            if (e == null)
+                return;
+
             // Do not log debug messages if verbose output is disabled..
             if (!this.Options.VerboseOutput && e.MessageType == LogMessageType.Debug)
                 return;
 
-            // Check if we need to invoke from the dispatcher thread..
-            if (!Application.Current.Dispatcher.CheckAccess())
+            var dispatcher = Application.Current?.Dispatcher;
+            if (dispatcher == null)
+                return;
+
+            // Marshal to UI thread asynchronously to avoid deadlocks..
+            if (!dispatcher.CheckAccess())
             {
-                Application.Current.Dispatcher.Invoke(() => this.AddLogMessage(sender, e));
+                dispatcher.BeginInvoke(new Action(() => this.AddLogMessage(sender, e)));
                 return;
             }
 
-            // Prefix the parent to the message..
+            // Format a new LogMessageEventArgs instance instead of mutating shared event args..
+            var formattedMessage = e.Message;
             try
             {
-                if (sender != null)
-                {
-                    var baseName = sender.GetType().Assembly.GetName().Name;
-                    e.Message = $"[{baseName}] {e.Message}";
-                }
-                else
-                    e.Message = "[Unknown] " + e.Message;
+                var baseName = sender != null ? sender.GetType().Assembly.GetName().Name : "Unknown";
+                formattedMessage = $"[{baseName}] {e.Message}";
             }
             catch
             {
-                // Do nothing with this exception..
+                // Keep original message if assembly name lookup fails..
             }
 
-            this.Log.Add(e);
+            this.Log.Add(new LogMessageEventArgs(formattedMessage, e.MessageType));
         }
 
         /// <summary>
         /// Clears the message log.
         /// </summary>
-        /// <param name="sender"></param>
-        /// <param name="e"></param>
+        /// <param name="sender">The event sender.</param>
+        /// <param name="e">The event arguments.</param>
         private void ClearLogMessages(object sender, EventArgs e)
         {
+            var dispatcher = Application.Current?.Dispatcher;
+            if (dispatcher == null)
+                return;
+
             // Check if we need to invoke from the dispatcher thread..
-            if (!Application.Current.Dispatcher.CheckAccess())
+            if (!dispatcher.CheckAccess())
             {
-                Application.Current.Dispatcher.Invoke(() => this.ClearLogMessages(sender, e));
+                dispatcher.BeginInvoke(new Action(() => this.ClearLogMessages(sender, e)));
                 return;
             }
 
@@ -299,36 +300,56 @@ namespace Steamless.ViewModel
         /// </summary>
         private async void UnpackFile()
         {
-            await Task.Run(() =>
+            if (Interlocked.CompareExchange(ref this.m_IsUnpacking, 1, 0) != 0)
+                return;
+
+            try
             {
-                // Validation checks..
-                if (this.SelectedPluginIndex == -1)
-                    return;
-                if (this.SelectedPluginIndex > this.Plugins.Count)
-                    return;
-                if (string.IsNullOrEmpty(this.InputFilePath))
-                    return;
+                // Snapshot UI-bound state on the dispatcher thread..
+                var pluginIndex = this.SelectedPluginIndex;
+                var plugins = this.Plugins;
+                var inputFilePath = this.InputFilePath;
+                var options = this.Options;
 
-                try
+                if (plugins == null || pluginIndex < 0 || pluginIndex >= plugins.Count)
+                    return;
+                if (string.IsNullOrEmpty(inputFilePath) || !File.Exists(inputFilePath))
                 {
-                    // Select the plugin..
-                    var plugin = this.Plugins[this.SelectedPluginIndex];
-                    if (plugin == null)
-                        throw new Exception("Invalid plugin selected.");
+                    this.AddLogMessage(this, new LogMessageEventArgs("입력 파일이 존재하지 않습니다.", LogMessageType.Error));
+                    return;
+                }
 
-                    // Allow the plugin to process the file..
-                    if (plugin.CanProcessFile(this.InputFilePath))
-                        this.AddLogMessage(this, !plugin.ProcessFile(this.InputFilePath, this.Options) ? new LogMessageEventArgs("파일 언팩에 실패했습니다.", LogMessageType.Error) : new LogMessageEventArgs("파일 언팩에 성공했습니다!", LogMessageType.Success));
-                    else
-                        this.AddLogMessage(this, new LogMessageEventArgs("파일 언팩에 실패했습니다.", LogMessageType.Error));
-                }
-                catch (Exception ex)
+                var plugin = plugins[pluginIndex];
+                if (plugin == null)
+                    throw new InvalidOperationException("Invalid plugin selected.");
+
+                await Task.Run(() =>
                 {
-                    this.AddLogMessage(this, new LogMessageEventArgs("파일 언팩 시도 중 처리되지 않은 예외가 발생했습니다.", LogMessageType.Error));
-                    this.AddLogMessage(this, new LogMessageEventArgs("예외:", LogMessageType.Error));
-                    this.AddLogMessage(this, new LogMessageEventArgs(ex.Message, LogMessageType.Error));
-                }
-            });
+                    try
+                    {
+                        if (plugin.CanProcessFile(inputFilePath))
+                            this.AddLogMessage(this, !plugin.ProcessFile(inputFilePath, options)
+                                ? new LogMessageEventArgs("파일 언팩에 실패했습니다.", LogMessageType.Error)
+                                : new LogMessageEventArgs("파일 언팩에 성공했습니다!", LogMessageType.Success));
+                        else
+                            this.AddLogMessage(this, new LogMessageEventArgs("파일 언팩에 실패했습니다.", LogMessageType.Error));
+                    }
+                    catch (Exception ex)
+                    {
+                        this.AddLogMessage(this, new LogMessageEventArgs("파일 언팩 시도 중 처리되지 않은 예외가 발생했습니다.", LogMessageType.Error));
+                        this.AddLogMessage(this, new LogMessageEventArgs("예외:", LogMessageType.Error));
+                        this.AddLogMessage(this, new LogMessageEventArgs(ex.Message, LogMessageType.Error));
+                    }
+                });
+            }
+            catch (Exception ex)
+            {
+                this.AddLogMessage(this, new LogMessageEventArgs(ex.Message, LogMessageType.Error));
+            }
+            finally
+            {
+                Interlocked.Exchange(ref this.m_IsUnpacking, 0);
+            }
         }
         #endregion
 

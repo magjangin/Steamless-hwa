@@ -383,12 +383,12 @@ namespace Steamless.Unpacker.Variant21.x86
             byte[] codeSectionData;
 
             // Obtain the main code section (typically .text)..
-            var mainSection = this.File.GetOwnerSection(this.File.GetRvaFromVa(BitConverter.ToUInt32(this.PayloadData.Skip(this.SteamDrmpOffsets[3]).Take(4).ToArray(), 0)));
-            if (this.SteamDrmpOffsets[3] != 0)
-            {
-                if (mainSection.PointerToRawData == 0 || mainSection.SizeOfRawData == 0)
-                    return false;
-            }
+            var codeSectionRva = this.SteamDrmpOffsets[3] != 0
+                ? this.File.GetRvaFromVa(BitConverter.ToUInt32(this.PayloadData, this.SteamDrmpOffsets[3]))
+                : this.File.NtHeaders.OptionalHeader.AddressOfEntryPoint;
+            var mainSection = this.File.GetOwnerSection(codeSectionRva);
+            if (mainSection.PointerToRawData == 0 || mainSection.SizeOfRawData == 0)
+                return false;
 
             this.Log($" --> {mainSection.SectionName} linked as main code section.", LogMessageType.Debug);
 
@@ -398,14 +398,15 @@ namespace Steamless.Unpacker.Variant21.x86
             uint encryptedSize = 0;
 
             // Determine if we are using encryption on the section..
-            var flags = BitConverter.ToUInt32(this.PayloadData.Skip(this.SteamDrmpOffsets[0]).Take(4).ToArray(), 0);
+            var flags = BitConverter.ToUInt32(this.PayloadData, this.SteamDrmpOffsets[0]);
             if ((flags & (uint)DrmFlags.NoEncryption) == (uint)DrmFlags.NoEncryption)
             {
                 this.Log($" --> {mainSection.SectionName} section is not encrypted.", LogMessageType.Debug);
 
                 // No encryption was used, just read the original data..
-                codeSectionData = new byte[mainSection.SizeOfRawData];
-                Array.Copy(this.File.FileData, this.File.GetFileOffsetFromRva(mainSection.VirtualAddress), codeSectionData, 0, mainSection.SizeOfRawData);
+                encryptedSize = mainSection.SizeOfRawData;
+                codeSectionData = new byte[encryptedSize];
+                Array.Copy(this.File.FileData, this.File.GetFileOffsetFromRva(mainSection.VirtualAddress), codeSectionData, 0, encryptedSize);
             }
             else
             {
@@ -414,10 +415,13 @@ namespace Steamless.Unpacker.Variant21.x86
                 try
                 {
                     // Encryption was used, obtain the encryption information..
-                    var aesKey = this.PayloadData.Skip(this.SteamDrmpOffsets[5]).Take(32).ToArray();
-                    var aesIv = this.PayloadData.Skip(this.SteamDrmpOffsets[6]).Take(16).ToArray();
-                    var codeStolen = this.PayloadData.Skip(this.SteamDrmpOffsets[7]).Take(16).ToArray();
-                    encryptedSize = BitConverter.ToUInt32(this.PayloadData.Skip(this.SteamDrmpOffsets[4]).Take(4).ToArray(), 0);
+                    var aesKey = new byte[32];
+                    var aesIv = new byte[16];
+                    var codeStolen = new byte[16];
+                    Buffer.BlockCopy(this.PayloadData, this.SteamDrmpOffsets[5], aesKey, 0, 32);
+                    Buffer.BlockCopy(this.PayloadData, this.SteamDrmpOffsets[6], aesIv, 0, 16);
+                    Buffer.BlockCopy(this.PayloadData, this.SteamDrmpOffsets[7], codeStolen, 0, 16);
+                    encryptedSize = BitConverter.ToUInt32(this.PayloadData, this.SteamDrmpOffsets[4]);
 
                     // Restore the stolen data then read the rest of the section data..
                     codeSectionData = new byte[encryptedSize + codeStolen.Length];
@@ -425,9 +429,11 @@ namespace Steamless.Unpacker.Variant21.x86
                     Array.Copy(this.File.FileData, this.File.GetFileOffsetFromRva(mainSection.VirtualAddress), codeSectionData, codeStolen.Length, encryptedSize);
 
                     // Decrypt the code section..
-                    var aes = new AesHelper(aesKey, aesIv);
-                    aes.RebuildIv(aesIv);
-                    codeSectionData = aes.Decrypt(codeSectionData, CipherMode.CBC, PaddingMode.None);
+                    using (var aes = new AesHelper(aesKey, aesIv))
+                    {
+                        aes.RebuildIv(aesIv);
+                        codeSectionData = aes.Decrypt(codeSectionData, CipherMode.CBC, PaddingMode.None);
+                    }
                 }
                 catch
                 {
@@ -478,7 +484,7 @@ namespace Steamless.Unpacker.Variant21.x86
                 // Update the NT headers..
                 var ntHeaders = this.File.NtHeaders;
                 var lastSection = this.File.Sections[this.File.Sections.Count - 1];
-                var originalEntry = BitConverter.ToUInt32(this.PayloadData.Skip(this.SteamDrmpOffsets[2]).Take(4).ToArray(), 0);
+                var originalEntry = BitConverter.ToUInt32(this.PayloadData, this.SteamDrmpOffsets[2]);
                 ntHeaders.OptionalHeader.AddressOfEntryPoint = this.File.GetRvaFromVa(originalEntry);
                 ntHeaders.OptionalHeader.CheckSum = 0;
                 ntHeaders.OptionalHeader.SizeOfImage = this.File.GetAlignment(lastSection.VirtualAddress + lastSection.VirtualSize, this.File.NtHeaders.OptionalHeader.SectionAlignment);
@@ -572,21 +578,27 @@ namespace Steamless.Unpacker.Variant21.x86
 
             // Determine the entry offset of the file..
             var entryOffset = this.File.GetFileOffsetFromRva(this.File.NtHeaders.OptionalHeader.AddressOfEntryPoint);
+            if (entryOffset >= (uint)this.File.FileData.Length)
+            {
+                offset = 0;
+                size = 0;
+                xorKey = 0;
+                return false;
+            }
+
+            var disasmSize = Math.Min(4096, this.File.FileData.Length - (int)entryOffset);
 
             try
             {
-                // Copy the file data to memory for disassembling..
-                dataPointer = Marshal.AllocHGlobal(this.File.FileData.Length);
-                Marshal.Copy(this.File.FileData, 0, dataPointer, this.File.FileData.Length);
-
-                // Create an offset pointer to our .bind function start..
-                var startPointer = IntPtr.Add(dataPointer, (int)entryOffset);
+                // Copy only the entry point slice to unmanaged memory for disassembling..
+                dataPointer = Marshal.AllocHGlobal(disasmSize);
+                Marshal.Copy(this.File.FileData, (int)entryOffset, dataPointer, disasmSize);
 
                 // Create the disassembler..
                 Disassembler.Translator.IncludeAddress = true;
                 Disassembler.Translator.IncludeBinary = true;
 
-                disasm = new Disassembler(startPointer, 4096, ArchitectureMode.x86_32, entryOffset);
+                disasm = new Disassembler(dataPointer, disasmSize, ArchitectureMode.x86_32, entryOffset);
 
                 // Disassemble our function..
                 foreach (var inst in disasm.Disassemble().Where(inst => !inst.Error))

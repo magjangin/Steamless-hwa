@@ -216,6 +216,9 @@ namespace Steamless.Unpacker.Variant30.x86
 
             // Obtain the DRM header data..
             var fileOffset = this.File.GetFileOffsetFromRva(this.File.NtHeaders.OptionalHeader.AddressOfEntryPoint);
+            if (fileOffset < headerSize || fileOffset > (uint)this.File.FileData.Length)
+                return false;
+
             var headerData = new byte[headerSize];
             Array.Copy(this.File.FileData, (int)(fileOffset - headerSize), headerData, 0, headerSize);
 
@@ -234,6 +237,9 @@ namespace Steamless.Unpacker.Variant30.x86
             // Obtain the DRM header data..
             fileOffset = this.File.GetRvaFromVa(this.File.TlsCallbacks[0]);
             fileOffset = this.File.GetFileOffsetFromRva(fileOffset);
+            if (fileOffset < headerSize || fileOffset > (uint)this.File.FileData.Length)
+                return false;
+
             headerData = new byte[headerSize];
             Array.Copy(this.File.FileData, (int)(fileOffset - headerSize), headerData, 0, headerSize);
 
@@ -242,8 +248,8 @@ namespace Steamless.Unpacker.Variant30.x86
             this.StubHeader = Pe32Helpers.GetStructure<SteamStub32Var30Header>(headerData);
 
             // Validate the structure signature..
-            if (this.StubHeader.Signature == 0xC0DEC0DE)
-                return true;
+            if (this.StubHeader.Signature != 0xC0DEC0DE)
+                return false;
 
             // Tls was valid for the real oep..
             this.TlsAsOep = true;

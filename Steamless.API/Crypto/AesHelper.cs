@@ -30,6 +30,9 @@ namespace Steamless.API.Crypto
     using System.IO;
     using System.Security.Cryptography;
 
+    /// <summary>
+    /// Provides AES encryption/decryption helpers for SteamStub unpacking.
+    /// </summary>
     public class AesHelper : IDisposable
     {
         /// <summary>
@@ -48,23 +51,28 @@ namespace Steamless.API.Crypto
         private AesCryptoServiceProvider m_AesCryptoProvider;
 
         /// <summary>
-        /// Default Constructor
+        /// Initializes a new instance of the <see cref="AesHelper"/> class.
         /// </summary>
-        /// <param name="key"></param>
-        /// <param name="iv"></param>
-        /// <param name="mode"></param>
-        /// <param name="padding"></param>
+        /// <param name="key">The AES key bytes.</param>
+        /// <param name="iv">The initialization vector bytes.</param>
+        /// <param name="mode">The cipher mode to use.</param>
+        /// <param name="padding">The padding mode to use.</param>
         public AesHelper(byte[] key, byte[] iv, CipherMode mode = CipherMode.ECB, PaddingMode padding = PaddingMode.None)
         {
-            // Store the original key and iv..
-            this.m_OriginalKey = key;
-            this.m_OriginalIv = iv;
+            if (key == null)
+                throw new ArgumentNullException(nameof(key));
+            if (iv == null)
+                throw new ArgumentNullException(nameof(iv));
+
+            // Store defensive copies of the original key and iv..
+            this.m_OriginalKey = (byte[])key.Clone();
+            this.m_OriginalIv = (byte[])iv.Clone();
 
             // Create the AES crypto provider..
             this.m_AesCryptoProvider = new AesCryptoServiceProvider
             {
-                Key = key,
-                IV = iv,
+                Key = this.m_OriginalKey,
+                IV = this.m_OriginalIv,
                 Mode = mode,
                 Padding = padding
             };
@@ -88,22 +96,28 @@ namespace Steamless.API.Crypto
         }
 
         /// <summary>
-        /// IDispose implementation.
+        /// Releases the unmanaged resources used by the <see cref="AesHelper"/> and optionally releases the managed resources.
         /// </summary>
-        /// <param name="disposing"></param>
+        /// <param name="disposing"><c>true</c> to release both managed and unmanaged resources; <c>false</c> to release only unmanaged resources.</param>
         protected virtual void Dispose(bool disposing)
         {
-            this.m_AesCryptoProvider?.Dispose();
-            this.m_AesCryptoProvider = null;
+            if (disposing)
+            {
+                this.m_AesCryptoProvider?.Dispose();
+                this.m_AesCryptoProvider = null;
+            }
         }
 
         /// <summary>
         /// Rebuilds the current iv (or the one given).
         /// </summary>
-        /// <param name="iv"></param>
-        /// <returns></returns>
+        /// <param name="iv">Optional IV bytes to transform; if <c>null</c>, uses the stored IV.</param>
+        /// <returns><c>true</c> if the IV was rebuilt successfully; otherwise, <c>false</c>.</returns>
         public bool RebuildIv(byte[] iv = null)
         {
+            if (this.m_AesCryptoProvider == null)
+                return false;
+
             // Use the current iv if none is set..
             if (iv == null)
                 iv = this.m_OriginalIv;
@@ -112,7 +126,14 @@ namespace Steamless.API.Crypto
             {
                 using (var decryptor = this.m_AesCryptoProvider.CreateDecryptor())
                 {
-                    return decryptor.TransformBlock(iv, 0, iv.Length, this.m_OriginalIv, 0) > 0;
+                    var transformed = new byte[this.m_OriginalIv.Length];
+                    var written = decryptor.TransformBlock(iv, 0, iv.Length, transformed, 0);
+                    if (written > 0)
+                    {
+                        Buffer.BlockCopy(transformed, 0, this.m_OriginalIv, 0, Math.Min(written, this.m_OriginalIv.Length));
+                        return true;
+                    }
+                    return false;
                 }
             }
             catch
@@ -124,15 +145,14 @@ namespace Steamless.API.Crypto
         /// <summary>
         /// Decrypts the given data using the given mode and padding.
         /// </summary>
-        /// <param name="data"></param>
-        /// <param name="mode"></param>
-        /// <param name="padding"></param>
-        /// <returns></returns>
+        /// <param name="data">The encrypted byte array.</param>
+        /// <param name="mode">The cipher mode for decryption.</param>
+        /// <param name="padding">The padding mode for decryption.</param>
+        /// <returns>The decrypted byte array, or <c>null</c> if decryption fails.</returns>
         public byte[] Decrypt(byte[] data, CipherMode mode, PaddingMode padding)
         {
-            ICryptoTransform decryptor = null;
-            MemoryStream mStream = null;
-            CryptoStream cStream = null;
+            if (data == null || this.m_AesCryptoProvider == null)
+                return null;
 
             try
             {
@@ -140,32 +160,19 @@ namespace Steamless.API.Crypto
                 this.m_AesCryptoProvider.Mode = mode;
                 this.m_AesCryptoProvider.Padding = padding;
 
-                // Create the decryptor..
-                decryptor = this.m_AesCryptoProvider.CreateDecryptor(this.m_OriginalKey, this.m_OriginalIv);
-
-                // Create a memory stream for our data..
-                mStream = new MemoryStream(data);
-
-                // Create the crypto stream..
-                cStream = new CryptoStream(mStream, decryptor, CryptoStreamMode.Read);
-
-                // Decrypt the data..
-                var totalBuffer = new List<byte>();
-                var buffer = new byte[16];
-                while ((cStream.Read(buffer, 0, 16)) > 0)
-                    totalBuffer.AddRange(buffer);
-
-                return totalBuffer.ToArray();
+                // Create the decryptor and decrypt into a pre-sized memory stream..
+                using (var decryptor = this.m_AesCryptoProvider.CreateDecryptor(this.m_OriginalKey, this.m_OriginalIv))
+                using (var mStream = new MemoryStream(data))
+                using (var cStream = new CryptoStream(mStream, decryptor, CryptoStreamMode.Read))
+                using (var outStream = new MemoryStream(data.Length))
+                {
+                    cStream.CopyTo(outStream);
+                    return outStream.ToArray();
+                }
             }
             catch
             {
                 return null;
-            }
-            finally
-            {
-                cStream?.Dispose();
-                mStream?.Dispose();
-                decryptor?.Dispose();
             }
         }
     }

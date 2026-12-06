@@ -41,6 +41,10 @@ namespace Steamless.Unpacker.Variant30.x64.Classes
         /// <returns></returns>
         public static uint SteamXor(ref byte[] data, uint size, uint key = 0)
         {
+            if (data == null || size < 4)
+                return key;
+
+            var limit = Math.Min(size, (uint)data.Length) & ~3u;
             var offset = (uint)0;
 
             // Read the first key as the base xor key if we had none given..
@@ -50,11 +54,15 @@ namespace Steamless.Unpacker.Variant30.x64.Classes
                 key = BitConverter.ToUInt32(data, 0);
             }
 
-            // Decode the data..
-            for (var x = offset; x < size; x += 4)
+            // Decode the data in-place without per-iteration byte[] allocations..
+            for (var x = offset; x < limit; x += 4)
             {
                 var val = BitConverter.ToUInt32(data, (int)x);
-                Array.Copy(BitConverter.GetBytes(val ^ key), 0, data, x, 4);
+                var decoded = val ^ key;
+                data[x + 0] = (byte)decoded;
+                data[x + 1] = (byte)(decoded >> 8);
+                data[x + 2] = (byte)(decoded >> 16);
+                data[x + 3] = (byte)(decoded >> 24);
 
                 key = val;
             }
@@ -100,19 +108,31 @@ namespace Steamless.Unpacker.Variant30.x64.Classes
         /// <param name="keys">The keys used for the decryption.</param>
         public static void SteamDrmpDecryptPass1(ref byte[] data, uint size, uint[] keys)
         {
+            if (data == null || keys == null || keys.Length < 4 || size < 8)
+                return;
+
+            var limit = Math.Min(size, (uint)data.Length) & ~7u;
             var v1 = (uint)0x55555555;
             var v2 = (uint)0x55555555;
+            var res = new uint[2];
 
-            for (var x = 0; x < size; x += 8)
+            for (var x = 0u; x < limit; x += 8)
             {
-                var d1 = BitConverter.ToUInt32(data, x + 0);
-                var d2 = BitConverter.ToUInt32(data, x + 4);
+                var d1 = BitConverter.ToUInt32(data, (int)x + 0);
+                var d2 = BitConverter.ToUInt32(data, (int)x + 4);
 
-                var res = new uint[2];
                 SteamDrmpDecryptPass2(ref res, keys, d1, d2);
 
-                Array.Copy(BitConverter.GetBytes(res[0] ^ v1), 0, data, x + 0, 4);
-                Array.Copy(BitConverter.GetBytes(res[1] ^ v2), 0, data, x + 4, 4);
+                var out1 = res[0] ^ v1;
+                var out2 = res[1] ^ v2;
+                data[x + 0] = (byte)out1;
+                data[x + 1] = (byte)(out1 >> 8);
+                data[x + 2] = (byte)(out1 >> 16);
+                data[x + 3] = (byte)(out1 >> 24);
+                data[x + 4] = (byte)out2;
+                data[x + 5] = (byte)(out2 >> 8);
+                data[x + 6] = (byte)(out2 >> 16);
+                data[x + 7] = (byte)(out2 >> 24);
 
                 v1 = d1;
                 v2 = d2;

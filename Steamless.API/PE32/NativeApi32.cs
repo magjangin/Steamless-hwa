@@ -358,7 +358,17 @@ namespace Steamless.API.PE32
             /// <summary>
             /// Gets the section name of this current section object.
             /// </summary>
-            public string SectionName => new string(this.Name).Trim('\0');
+            public string SectionName
+            {
+                get
+                {
+                    if (this.Name == null)
+                        return string.Empty;
+
+                    var nullIdx = Array.IndexOf(this.Name, '\0');
+                    return nullIdx >= 0 ? new string(this.Name, 0, nullIdx) : new string(this.Name);
+                }
+            }
 
             /// <summary>
             /// Gets if this structure is valid for a PE file.

@@ -26,24 +26,47 @@
 namespace Steamless.Classes
 {
     using API.Events;
+    using System;
     using System.Collections.Specialized;
     using System.Globalization;
-    using System.Linq;
+    using System.Runtime.CompilerServices;
     using System.Windows;
     using System.Windows.Controls;
     using System.Windows.Controls.Primitives;
     using System.Windows.Media;
 
+    /// <summary>
+    /// Attached behavior that automatically resizes the message column width of a <see cref="ListView"/>
+    /// based on its log items and scrolls to the latest entry.
+    /// </summary>
     public static class GridViewColumnWidthFromItemsBehavior
     {
+        private const double DefaultColumnWidth = 600.0;
+        private const double ColumnPadding = 24.0;
+        private static readonly Typeface s_LogTypeface = new Typeface("Tahoma");
+        private static readonly ConditionalWeakTable<ListView, SubscriptionState> s_Subscriptions = new ConditionalWeakTable<ListView, SubscriptionState>();
+
+        private sealed class SubscriptionState
+        {
+            public INotifyCollectionChanged Collection;
+            public NotifyCollectionChangedEventHandler Handler;
+            public double MaxTextWidth;
+        }
+
         public static readonly DependencyProperty GridViewColumnWidthFromItemsProperty =
             DependencyProperty.RegisterAttached("Enabled", typeof(bool), typeof(GridViewColumnWidthFromItemsBehavior), new UIPropertyMetadata(false, OnGridViewColumnWidthFromItemsPropertyChanged));
 
+        /// <summary>
+        /// Gets whether automatic column width adjustment is enabled on the target <see cref="DependencyObject"/>.
+        /// </summary>
         public static bool GetEnabled(DependencyObject obj)
         {
             return (bool)obj.GetValue(GridViewColumnWidthFromItemsProperty);
         }
 
+        /// <summary>
+        /// Sets whether automatic column width adjustment is enabled on the target <see cref="DependencyObject"/>.
+        /// </summary>
         public static void SetEnabled(DependencyObject obj, bool value)
         {
             obj.SetValue(GridViewColumnWidthFromItemsProperty, value);
@@ -53,47 +76,118 @@ namespace Steamless.Classes
         {
             if (dpo is ListView lv)
             {
+                lv.Loaded -= OnListViewLoaded;
+                lv.Unloaded -= OnListViewUnloaded;
+
                 if ((bool)e.NewValue)
+                {
                     lv.Loaded += OnListViewLoaded;
+                    lv.Unloaded += OnListViewUnloaded;
+                }
                 else
-                    lv.Loaded -= OnListViewLoaded;
+                {
+                    DetachCollectionHandler(lv);
+                }
             }
+        }
+
+        private static void OnListViewUnloaded(object sender, RoutedEventArgs e)
+        {
+            if (sender is ListView lv)
+                DetachCollectionHandler(lv);
+        }
+
+        private static void DetachCollectionHandler(ListView lv)
+        {
+            if (s_Subscriptions.TryGetValue(lv, out var state))
+            {
+                if (state.Collection != null && state.Handler != null)
+                    state.Collection.CollectionChanged -= state.Handler;
+                s_Subscriptions.Remove(lv);
+            }
+        }
+
+        private static double MeasureMessageWidth(string message, double pixelsPerDip)
+        {
+            if (string.IsNullOrEmpty(message))
+                return 0.0;
+
+            var ft = new FormattedText(
+                message,
+                CultureInfo.CurrentCulture,
+                FlowDirection.LeftToRight,
+                s_LogTypeface,
+                11,
+                Brushes.Black,
+                pixelsPerDip);
+
+            return ft.Width;
         }
 
         private static void OnListViewLoaded(object sender, RoutedEventArgs routedEventArgs)
         {
             var lv = sender as ListView;
-            var nc = ((INotifyCollectionChanged)lv?.Items);
+            var nc = (INotifyCollectionChanged)lv?.Items;
 
-            if (nc == null)
+            if (lv == null || nc == null)
                 return;
 
-            nc.CollectionChanged += (o, args) =>
+            DetachCollectionHandler(lv);
+
+            var state = new SubscriptionState { Collection = nc };
+            state.Handler = (o, args) =>
+            {
+                if (lv.ItemContainerGenerator.Status != GeneratorStatus.ContainersGenerated)
+                    return;
+
+                var pixelsPerDip = VisualTreeHelper.GetDpi(lv).PixelsPerDip;
+
+                if (args.Action == NotifyCollectionChangedAction.Add && args.NewItems != null)
                 {
-                    if (lv.ItemContainerGenerator.Status != GeneratorStatus.ContainersGenerated)
-                        return;
-
-                    // Obtain the largest item width..
-                    var width = lv.Items.OfType<LogMessageEventArgs>()
-                                  .Select(msg => new FormattedText(msg.Message, CultureInfo.CurrentCulture, FlowDirection.LeftToRight, new Typeface("Tahoma"), 11, Brushes.Black))
-                                  .Select(txt => txt.Width)
-                                  .Concat(new double[] { 0.0f })
-                                  .Max();
-
-                    // Resize the message column..
-                    var gv = lv.View as GridView;
-                    if (gv != null)
-                        gv.Columns[1].Width = width + 24.0f;
-
-                    // Scroll to the last item..
-                    if (lv.Items.Count > 0)
-                        lv.ScrollIntoView(lv.Items[lv.Items.Count - 1]);
-                    else
+                    // Measure only newly added items in O(1) per log entry..
+                    foreach (var item in args.NewItems)
                     {
-                        if (gv != null)
-                            gv.Columns[1].Width = 600;
+                        if (item is LogMessageEventArgs msg)
+                        {
+                            var w = MeasureMessageWidth(msg.Message, pixelsPerDip);
+                            if (w > state.MaxTextWidth)
+                                state.MaxTextWidth = w;
+                        }
                     }
-                };
+                }
+                else
+                {
+                    // Recompute max width on Reset/Remove/Replace..
+                    state.MaxTextWidth = 0.0;
+                    foreach (var item in lv.Items)
+                    {
+                        if (item is LogMessageEventArgs msg)
+                        {
+                            var w = MeasureMessageWidth(msg.Message, pixelsPerDip);
+                            if (w > state.MaxTextWidth)
+                                state.MaxTextWidth = w;
+                        }
+                    }
+                }
+
+                // Resize the message column and scroll to the last item..
+                var gv = lv.View as GridView;
+                if (lv.Items.Count > 0)
+                {
+                    if (gv != null && gv.Columns.Count > 1)
+                        gv.Columns[1].Width = state.MaxTextWidth + ColumnPadding;
+
+                    lv.ScrollIntoView(lv.Items[lv.Items.Count - 1]);
+                }
+                else
+                {
+                    if (gv != null && gv.Columns.Count > 1)
+                        gv.Columns[1].Width = DefaultColumnWidth;
+                }
+            };
+
+            s_Subscriptions.Add(lv, state);
+            nc.CollectionChanged += state.Handler;
         }
     }
 }

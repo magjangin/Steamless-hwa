@@ -225,7 +225,12 @@ namespace Steamless.Unpacker.Variant30.x64
 
             // Find the original entry point function..
             var entry = this.File.GetFileOffsetFromRva(this.File.NtHeaders.OptionalHeader.AddressOfEntryPoint);
-            var data = this.File.FileData.Skip((int)entry).Take(0x100).ToArray();
+            if (entry >= (ulong)this.File.FileData.Length)
+                return false;
+
+            var sliceLen = (int)Math.Min(0x100, (ulong)this.File.FileData.Length - entry);
+            var data = new byte[sliceLen];
+            Buffer.BlockCopy(this.File.FileData, (int)entry, data, 0, sliceLen);
 
             // Find the XOR key from within the function..
             var res = Pe64Helpers.FindPattern(data, "48 81 EA ?? ?? ?? ?? 8B 12 81 F2");

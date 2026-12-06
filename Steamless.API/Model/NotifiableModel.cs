@@ -66,21 +66,21 @@ namespace Steamless.API.Model
         protected void RaisePropertyChanged(string property)
         {
             if (string.IsNullOrEmpty(property))
-                throw new ArgumentNullException(property);
+                throw new ArgumentNullException(nameof(property));
             this.OnPropertyChanged(property);
         }
 
         /// <summary>
         /// Gets a property from the internal container.
         /// </summary>
-        /// <typeparam name="T"></typeparam>
-        /// <param name="prop"></param>
-        /// <returns></returns>
+        /// <typeparam name="T">The property value type.</typeparam>
+        /// <param name="prop">The property name.</param>
+        /// <returns>The stored value, or <c>default(T)</c> if not present.</returns>
         protected T Get<T>(string prop)
         {
-            if (this.m_Properties.ContainsKey(prop))
+            if (this.m_Properties.TryGetValue(prop, out var value) && value is T typedValue)
             {
-                return (T)this.m_Properties[prop];
+                return typedValue;
             }
             return default(T);
         }

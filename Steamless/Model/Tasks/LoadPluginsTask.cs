@@ -46,41 +46,37 @@ namespace Steamless.Model.Tasks
         /// <summary>
         /// The tasks main function to execute when started.
         /// </summary>
-        public override Task DoTask()
+        public override async Task DoTask()
         {
-            return Task.Run(async () =>
-                {
-                    // Obtain the view model locator..
-                    var vml = Application.Current.FindResource("ViewModelLocator") as ViewModelLocator;
-                    if (vml == null)
-                        return;
+            var app = Application.Current;
+            if (app == null)
+                return;
 
-                    vml.MainWindow.SelectedPluginIndex = -1;
+            // Obtain the view model locator..
+            var vml = app.FindResource("ViewModelLocator") as ViewModelLocator;
+            if (vml == null)
+                return;
 
-                    // Obtain the list of plugins..
-                    var plugins = await vml.DataService.GetSteamlessPlugins();
+            vml.MainWindow.SelectedPluginIndex = -1;
 
-                    // Sort the plugins..
-                    var sorted = plugins.OrderBy(p => p.Name).ToList();
+            // Obtain and sort plugins on background thread..
+            var plugins = await vml.DataService.GetSteamlessPlugins();
+            var sorted = plugins.OrderBy(p => p.Name).ToList();
 
-                    // Print out the loaded plugins..
-                    sorted.ForEach(p =>
-                        {
-                            Application.Current.Dispatcher.Invoke(() =>
-                                {
-                                    vml.LoggingService.OnAddLogMessage(this, new LogMessageEventArgs($"플러그인 로드 완료: {p.Name} - 제작자: {p.Author} (v.{p.Version})", LogMessageType.Success));
-                                });
-                        });
+            // Add the automatic plugin at the start of the list..
+            var auto = new AutomaticPlugin();
+            auto.Initialize(vml.LoggingService);
+            sorted.Insert(0, auto);
 
-                    // Add the automatic plugin at the start of the list..
-                    var auto = new AutomaticPlugin();
-                    auto.Initialize(vml.LoggingService);
-                    sorted.Insert(0, auto);
+            // Update UI-bound properties and log messages on the dispatcher thread..
+            await app.Dispatcher.InvokeAsync(() =>
+            {
+                foreach (var p in plugins.OrderBy(x => x.Name))
+                    vml.LoggingService.OnAddLogMessage(this, new LogMessageEventArgs($"플러그인 로드 완료: {p.Name} - 제작자: {p.Author} (v.{p.Version})", LogMessageType.Success));
 
-                    // Set the plugins..
-                    vml.MainWindow.Plugins = new ObservableCollection<SteamlessPlugin>(sorted);
-                    vml.MainWindow.SelectedPluginIndex = 0;
-                });
+                vml.MainWindow.Plugins = new ObservableCollection<SteamlessPlugin>(sorted);
+                vml.MainWindow.SelectedPluginIndex = 0;
+            });
         }
     }
 }

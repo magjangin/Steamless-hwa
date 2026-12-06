@@ -30,13 +30,16 @@ namespace Steamless.CLI
     using Steamless.API.Model;
     using Steamless.API.Services;
     using System;
+    using System.Collections.Concurrent;
     using System.Collections.Generic;
+    using System.Diagnostics;
     using System.IO;
     using System.Linq;
     using System.Reflection;
 
     internal class Program
     {
+        private static readonly ConcurrentDictionary<string, Assembly> s_AssemblyCache = new ConcurrentDictionary<string, Assembly>(StringComparer.OrdinalIgnoreCase);
         /// <summary>
         /// Steamless API Version
         /// 
@@ -80,12 +83,15 @@ namespace Steamless.CLI
             Console.WriteLine("    --realign        - Realigns the unpacked file sections.");
             Console.WriteLine("    --recalcchecksum - Recalculates the unpacked file checksum.");
             Console.WriteLine("    --exp            - Use experimental features.");
+            Console.WriteLine("    --file <path>    - Specifies the input file path.");
+            Console.WriteLine("    -h, --help       - Displays this help message.");
         }
 
         /// <summary>
         /// Obtains a list of available Steamless plugins.
         /// </summary>
-        /// <returns></returns>
+        /// <param name="logService">The logging service passed to initialized plugins.</param>
+        /// <returns>A sorted list of initialized plugins.</returns>
         static List<SteamlessPlugin> GetSteamlessPlugins(LoggingService logService)
         {
             try
@@ -95,12 +101,17 @@ namespace Steamless.CLI
 
                 // Build a path to the plugins folder..
                 var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Plugins");
+                if (!Directory.Exists(path))
+                {
+                    Debug.WriteLine($"Plugins directory not found: {path}");
+                    return plugins;
+                }
 
                 // Loop the DLL files and attempt to load them..
                 foreach (var dll in Directory.GetFiles(path, "*.dll"))
                 {
                     // Skip the Steamless.API.dll file..
-                    if (dll.ToLower().Contains("steamless.api.dll"))
+                    if (dll.IndexOf("steamless.api.dll", StringComparison.OrdinalIgnoreCase) >= 0)
                         continue;
 
                     try
@@ -130,8 +141,9 @@ namespace Steamless.CLI
 
                         plugins.Add(plugin);
                     }
-                    catch
+                    catch (Exception ex)
                     {
+                        Debug.WriteLine($"Failed to load plugin {Path.GetFileName(dll)}: {ex.Message}");
                     }
                 }
 
@@ -154,28 +166,42 @@ namespace Steamless.CLI
             AppDomain.CurrentDomain.AssemblyResolve += (sender, e) =>
             {
                 // Obtain the name of the assembly being loaded..
-                var name = e.Name.Contains(",") ? e.Name.Substring(0, e.Name.IndexOf(",", StringComparison.InvariantCultureIgnoreCase)) : e.Name.Replace(".dll", "");
+                var commaIndex = e.Name.IndexOf(",", StringComparison.InvariantCultureIgnoreCase);
+                var name = commaIndex >= 0 ? e.Name.Substring(0, commaIndex) : e.Name.Replace(".dll", "");
 
                 // Ignore resource assembly loading..
-                if (name.ToLower().EndsWith(".resources"))
+                if (name.EndsWith(".resources", StringComparison.OrdinalIgnoreCase))
                     return null;
 
-                // Build a full path to the possible embedded file..
-                var fullName = $"{Assembly.GetExecutingAssembly().EntryPoint.DeclaringType?.Namespace}.Embedded.{new AssemblyName(e.Name).Name}.dll";
-                using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(fullName))
+                return s_AssemblyCache.GetOrAdd(name, key =>
                 {
-                    // If not embedded try to load from the plugin folder..
-                    if (stream == null)
-                    {
-                        var f = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Plugins", name + ".dll");
-                        return File.Exists(f) ? Assembly.Load(File.ReadAllBytes(f)) : null;
-                    }
+                    var execAsm = Assembly.GetExecutingAssembly();
+                    var entryNs = execAsm.EntryPoint?.DeclaringType?.Namespace ?? typeof(Program).Namespace;
+                    var fullName = $"{entryNs}.Embedded.{new AssemblyName(e.Name).Name}.dll";
 
-                    // Read and load the embedded resource..
-                    var data = new byte[stream.Length];
-                    stream.Read(data, 0, (int)stream.Length);
-                    return Assembly.Load(data);
-                }
+                    using (var stream = execAsm.GetManifestResourceStream(fullName))
+                    {
+                        // If not embedded try to load from the plugin folder..
+                        if (stream == null)
+                        {
+                            var f = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Plugins", key + ".dll");
+                            return File.Exists(f) ? Assembly.Load(File.ReadAllBytes(f)) : null;
+                        }
+
+                        // Read the full embedded resource stream safely..
+                        var data = new byte[stream.Length];
+                        var offset = 0;
+                        while (offset < data.Length)
+                        {
+                            var read = stream.Read(data, offset, data.Length - offset);
+                            if (read == 0)
+                                break;
+                            offset += read;
+                        }
+
+                        return Assembly.Load(data);
+                    }
+                });
             };
 
             return Program.Run(args);
@@ -184,8 +210,8 @@ namespace Steamless.CLI
         /// <summary>
         /// Runs the Steamless command line operations.
         /// </summary>
-        /// <param name="args"></param>
-        /// <returns></returns>
+        /// <param name="args">Command line arguments.</param>
+        /// <returns>Exit code (0 on success, 1 on failure).</returns>
         static int Run(string[] args)
         {
             var logService = new LoggingService();
@@ -195,47 +221,78 @@ namespace Steamless.CLI
             // Prepare the logging service..
             logService.AddLogMessage += (sender, e) =>
             {
-                if (!opts.VerboseOutput && e.MessageType == LogMessageType.Debug)
+                if (e == null || (!opts.VerboseOutput && e.MessageType == LogMessageType.Debug))
                     return;
 
+                var formatted = e.Message;
                 try
                 {
-                    if (sender != null)
-                        e.Message = $"[{sender.GetType().Assembly.GetName().Name}] {e.Message}";
-                    else
-                        e.Message = $"[Steamless] {e.Message}";
+                    var prefix = sender != null ? sender.GetType().Assembly.GetName().Name : "Steamless";
+                    formatted = $"[{prefix}] {e.Message}";
                 }
                 catch
                 {
                 }
 
-                Console.WriteLine(e.Message);
+                Console.WriteLine(formatted);
             };
 
             // Print the program header..
             Program.PrintHeader();
 
             // Process command line arguments for the various Steamless options..
-            foreach (var arg in args)
+            for (var i = 0; i < args.Length; i++)
             {
-                if (arg.ToLower() == "--quiet")
-                    opts.VerboseOutput = false;
-                if (arg.ToLower() == "--keepbind")
-                    opts.KeepBindSection = true;
-                if (arg.ToLower() == "--keepstub")
-                    opts.ZeroDosStubData = false;
-                if (arg.ToLower() == "--dumppayload")
-                    opts.DumpPayloadToDisk = true;
-                if (arg.ToLower() == "--dumpdrmp")
-                    opts.DumpSteamDrmpToDisk = true;
-                if (arg.ToLower() == "--realign")
-                    opts.DontRealignSections = false;
-                if (arg.ToLower() == "--recalcchecksum")
-                    opts.RecalculateFileChecksum = true;
-                if (arg.ToLower() == "--exp")
-                    opts.UseExperimentalFeatures = true;
-                if (!arg.StartsWith("--"))
-                    file = arg;
+                var arg = args[i];
+                switch (arg.ToLowerInvariant())
+                {
+                    case "--quiet":
+                        opts.VerboseOutput = false;
+                        break;
+                    case "--keepbind":
+                        opts.KeepBindSection = true;
+                        break;
+                    case "--keepstub":
+                        opts.ZeroDosStubData = false;
+                        break;
+                    case "--dumppayload":
+                        opts.DumpPayloadToDisk = true;
+                        break;
+                    case "--dumpdrmp":
+                        opts.DumpSteamDrmpToDisk = true;
+                        break;
+                    case "--realign":
+                        opts.DontRealignSections = false;
+                        break;
+                    case "--recalcchecksum":
+                        opts.RecalculateFileChecksum = true;
+                        break;
+                    case "--exp":
+                        opts.UseExperimentalFeatures = true;
+                        break;
+                    case "--help":
+                    case "-h":
+                    case "/?":
+                        Program.PrintHelp();
+                        return 0;
+                    case "--file":
+                        if (i + 1 >= args.Length)
+                        {
+                            logService.OnAddLogMessage(null, new LogMessageEventArgs("Missing file path after --file.", LogMessageType.Error));
+                            return 1;
+                        }
+                        file = args[++i];
+                        break;
+                    default:
+                        if (arg.StartsWith("-", StringComparison.Ordinal))
+                        {
+                            logService.OnAddLogMessage(null, new LogMessageEventArgs($"Unknown option: {arg}", LogMessageType.Error));
+                            Program.PrintHelp();
+                            return 1;
+                        }
+                        file = arg;
+                        break;
+                }
             }
 
             // Ensure an input file was given..

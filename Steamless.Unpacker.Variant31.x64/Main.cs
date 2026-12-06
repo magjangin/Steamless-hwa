@@ -103,8 +103,13 @@ namespace Steamless.Unpacker.Variant31.x64
                 if (!f.Parse() || !f.IsFile64Bit() || !f.HasSection(".bind"))
                     return false;
 
-                // Obtain the bind section data..
-                var bind = f.GetSectionData(".bind").Take(0x3000).ToArray();
+                // Obtain the bind section data (only copy up to 0x3000 bytes for pattern scanning)..
+                var fullBind = f.GetSectionData(".bind");
+                if (fullBind == null || fullBind.Length == 0)
+                    return false;
+                var scanLen = Math.Min(0x3000, fullBind.Length);
+                var bind = new byte[scanLen];
+                Buffer.BlockCopy(fullBind, 0, bind, 0, scanLen);
 
                 // Attempt to locate the known v3.x signature..
                 var variant = Pe64Helpers.FindPattern(bind, "E8 00 00 00 00 50 53 51 52 56 57 55 41 50");
@@ -118,12 +123,12 @@ namespace Steamless.Unpacker.Variant31.x64
                 if (offset == -1)
                 {
                     offset = Pe64Helpers.FindPattern(bind, "48 C7 84 24 ?? ?? ?? ?? ?? ?? ?? ?? 48"); // 3.1.2
-                    if (offset > 0)
+                    if (offset >= 0)
                         offset += 5;
                 }
 
-                // Ensure a pattern was found..
-                if (offset == -1)
+                // Ensure a pattern was found and enough bytes remain for the 32-bit header size..
+                if (offset == -1 || offset + 7 > bind.Length)
                     return false;
 
                 // Read the header size.. (The header size is only 32bit!)
@@ -366,9 +371,13 @@ namespace Steamless.Unpacker.Variant31.x64
 
             // Find the code section..
             var codeSection = this.File.GetOwnerSection(this.StubHeader.CodeSectionVirtualAddress);
+            if (!codeSection.IsValid)
+                return false;
 
             // Store the code sections index..
             this.CodeSectionIndex = this.File.GetSectionIndex(codeSection);
+            if (this.CodeSectionIndex == -1)
+                return false;
 
             return true;
         }

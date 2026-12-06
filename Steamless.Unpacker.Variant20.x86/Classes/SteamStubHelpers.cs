@@ -41,6 +41,10 @@ namespace Steamless.Unpacker.Variant20.x86.Classes
         /// <returns></returns>
         public static uint SteamXor(ref byte[] data, uint size, uint key = 0)
         {
+            if (data == null || size < 4)
+                return key;
+
+            var limit = Math.Min(size, (uint)data.Length) & ~3u;
             var offset = (uint)0;
 
             // Read the first key as the base xor key if we had none given..
@@ -50,11 +54,15 @@ namespace Steamless.Unpacker.Variant20.x86.Classes
                 key = BitConverter.ToUInt32(data, 0);
             }
 
-            // Decode the data..
-            for (var x = offset; x < size; x += 4)
+            // Decode the data in-place without per-iteration byte[] allocations..
+            for (var x = offset; x < limit; x += 4)
             {
                 var val = BitConverter.ToUInt32(data, (int)x);
-                Array.Copy(BitConverter.GetBytes(val ^ key), 0, data, x, 4);
+                var decoded = val ^ key;
+                data[x + 0] = (byte)decoded;
+                data[x + 1] = (byte)(decoded >> 8);
+                data[x + 2] = (byte)(decoded >> 16);
+                data[x + 3] = (byte)(decoded >> 24);
 
                 key = val;
             }

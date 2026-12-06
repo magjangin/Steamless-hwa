@@ -44,10 +44,7 @@ namespace Steamless.Model.Tasks
         /// </summary>
         public override Task DoTask()
         {
-            return Task.Run(() =>
-                {
-                    Thread.Sleep(1000);
-                });
+            return Task.CompletedTask;
         }
     }
 }

@@ -25,21 +25,35 @@
 
 namespace Steamless.API.Model
 {
+    /// <summary>
+    /// Represents configurable options passed to Steamless unpacker plugins.
+    /// </summary>
     public class SteamlessOptions : NotifiableModel
     {
+        private bool m_VerboseOutput = true;
+        private bool m_KeepBindSection;
+        private bool m_DumpPayloadToDisk;
+        private bool m_DumpSteamDrmpToDisk;
+        private bool m_UseExperimentalFeatures;
+        private bool m_DontRealignSections = true;
+        private bool m_ZeroDosStubData = true;
+        private bool m_RecalculateFileChecksum;
+
         /// <summary>
         /// Default Constructor
         /// </summary>
         public SteamlessOptions()
         {
-            this.VerboseOutput = true;
-            this.KeepBindSection = false;
-            this.DumpPayloadToDisk = false;
-            this.DumpSteamDrmpToDisk = false;
-            this.UseExperimentalFeatures = false;
-            this.DontRealignSections = true;
-            this.ZeroDosStubData = true;
-            this.RecalculateFileChecksum = false;
+        }
+
+        private bool SetBool(ref bool field, bool value, string propertyName)
+        {
+            if (field == value)
+                return false;
+
+            field = value;
+            this.OnPropertyChanged(propertyName);
+            return true;
         }
 
         /// <summary>
@@ -47,8 +61,8 @@ namespace Steamless.API.Model
         /// </summary>
         public bool VerboseOutput
         {
-            get => this.Get<bool>("VerboseOutput");
-            set => this.Set("VerboseOutput", value);
+            get => this.m_VerboseOutput;
+            set => this.SetBool(ref this.m_VerboseOutput, value, nameof(this.VerboseOutput));
         }
 
         /// <summary>
@@ -56,8 +70,8 @@ namespace Steamless.API.Model
         /// </summary>
         public bool KeepBindSection
         {
-            get => this.Get<bool>("KeepBindSection");
-            set => this.Set("KeepBindSection", value);
+            get => this.m_KeepBindSection;
+            set => this.SetBool(ref this.m_KeepBindSection, value, nameof(this.KeepBindSection));
         }
 
         /// <summary>
@@ -65,8 +79,8 @@ namespace Steamless.API.Model
         /// </summary>
         public bool DumpPayloadToDisk
         {
-            get => this.Get<bool>("DumpPayloadToDisk");
-            set => this.Set("DumpPayloadToDisk", value);
+            get => this.m_DumpPayloadToDisk;
+            set => this.SetBool(ref this.m_DumpPayloadToDisk, value, nameof(this.DumpPayloadToDisk));
         }
 
         /// <summary>
@@ -74,8 +88,8 @@ namespace Steamless.API.Model
         /// </summary>
         public bool DumpSteamDrmpToDisk
         {
-            get => this.Get<bool>("DumpSteamDrmpToDisk");
-            set => this.Set("DumpSteamDrmpToDisk", value);
+            get => this.m_DumpSteamDrmpToDisk;
+            set => this.SetBool(ref this.m_DumpSteamDrmpToDisk, value, nameof(this.DumpSteamDrmpToDisk));
         }
 
         /// <summary>
@@ -83,8 +97,8 @@ namespace Steamless.API.Model
         /// </summary>
         public bool UseExperimentalFeatures
         {
-            get => this.Get<bool>("UseExperimentalFeatures");
-            set => this.Set("UseExperimentalFeatures", value);
+            get => this.m_UseExperimentalFeatures;
+            set => this.SetBool(ref this.m_UseExperimentalFeatures, value, nameof(this.UseExperimentalFeatures));
         }
 
         /// <summary>
@@ -92,8 +106,8 @@ namespace Steamless.API.Model
         /// </summary>
         public bool DontRealignSections
         {
-            get => this.Get<bool>("DontRealignSections");
-            set => this.Set("DontRealignSections", value);
+            get => this.m_DontRealignSections;
+            set => this.SetBool(ref this.m_DontRealignSections, value, nameof(this.DontRealignSections));
         }
 
         /// <summary>
@@ -101,8 +115,8 @@ namespace Steamless.API.Model
         /// </summary>
         public bool ZeroDosStubData
         {
-            get => this.Get<bool>("ZeroDosStubData");
-            set => this.Set("ZeroDosStubData", value);
+            get => this.m_ZeroDosStubData;
+            set => this.SetBool(ref this.m_ZeroDosStubData, value, nameof(this.ZeroDosStubData));
         }
 
         /// <summary>
@@ -110,8 +124,8 @@ namespace Steamless.API.Model
         /// </summary>
         public bool RecalculateFileChecksum
         {
-            get => this.Get<bool>("RecalculateFileChecksum");
-            set => this.Set("RecalculateFileChecksum", value);
+            get => this.m_RecalculateFileChecksum;
+            set => this.SetBool(ref this.m_RecalculateFileChecksum, value, nameof(this.RecalculateFileChecksum));
         }
     }
 }

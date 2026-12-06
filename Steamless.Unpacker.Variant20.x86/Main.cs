@@ -266,16 +266,19 @@ namespace Steamless.Unpacker.Variant20.x86
             if ((this.StubHeader.Flags & (uint)DrmFlags.UseEncodedCodeSection) == 0)
                 return true;
 
-            // Decode the code section data..
+            // Decode the code section data in-place..
             var key = this.StubHeader.CodeSectionXorKey;
             var offset = 0;
-            for (var x = this.StubHeader.CodeSectionSize >> 2; x > 0; --x)
+            for (var x = this.StubHeader.CodeSectionSize >> 2; x > 0 && offset + 4 <= codeSectionData.Length; --x)
             {
                 var val1 = BitConverter.ToUInt32(codeSectionData, offset);
                 var val2 = val1 ^ key;
                 key = val1;
 
-                Array.Copy(BitConverter.GetBytes(val2), 0, codeSectionData, offset, 4);
+                codeSectionData[offset + 0] = (byte)val2;
+                codeSectionData[offset + 1] = (byte)(val2 >> 8);
+                codeSectionData[offset + 2] = (byte)(val2 >> 16);
+                codeSectionData[offset + 3] = (byte)(val2 >> 24);
 
                 offset += 4;
             }
@@ -452,21 +455,27 @@ namespace Steamless.Unpacker.Variant20.x86
 
             // Determine the entry offset of the file..
             var entryOffset = this.File.GetFileOffsetFromRva(this.File.NtHeaders.OptionalHeader.AddressOfEntryPoint);
+            if (entryOffset >= (uint)this.File.FileData.Length)
+            {
+                offset = 0;
+                size = 0;
+                xorKey = 0;
+                return false;
+            }
+
+            var disasmSize = Math.Min(4096, this.File.FileData.Length - (int)entryOffset);
 
             try
             {
-                // Copy the file data to memory for disassembling..
-                dataPointer = Marshal.AllocHGlobal(this.File.FileData.Length);
-                Marshal.Copy(this.File.FileData, 0, dataPointer, this.File.FileData.Length);
-
-                // Create an offset pointer to our .bind function start..
-                var startPointer = IntPtr.Add(dataPointer, (int)entryOffset);
+                // Copy only the entry point slice to unmanaged memory for disassembling..
+                dataPointer = Marshal.AllocHGlobal(disasmSize);
+                Marshal.Copy(this.File.FileData, (int)entryOffset, dataPointer, disasmSize);
 
                 // Create the disassembler..
                 Disassembler.Translator.IncludeAddress = true;
                 Disassembler.Translator.IncludeBinary = true;
 
-                disasm = new Disassembler(startPointer, 4096, ArchitectureMode.x86_32, entryOffset);
+                disasm = new Disassembler(dataPointer, disasmSize, ArchitectureMode.x86_32, entryOffset);
 
                 // Disassemble our function..
                 foreach (var inst in disasm.Disassemble().Where(inst => !inst.Error))

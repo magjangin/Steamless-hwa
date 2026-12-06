@@ -31,6 +31,9 @@ namespace Steamless.API.PE32
     using System.Linq;
     using System.Runtime.InteropServices;
 
+    /// <summary>
+    /// Helper utilities for 32-bit PE parsing, marshaling, checksum updates, and pattern scanning.
+    /// </summary>
     public class Pe32Helpers
     {
         /// <summary>
@@ -42,35 +45,54 @@ namespace Steamless.API.PE32
         /// <returns></returns>
         public static T GetStructure<T>(byte[] data, int offset = 0)
         {
+            if (data == null)
+                throw new ArgumentNullException(nameof(data));
+            if (offset < 0 || offset >= data.Length)
+                throw new ArgumentOutOfRangeException(nameof(offset));
+
             var size = Marshal.SizeOf(typeof(T));
+            var copySize = Math.Min(size, data.Length - offset);
             var ptr = Marshal.AllocHGlobal(size);
 
-            // Size can land up being bigger than our buffer..
-            if (size > data.Length)
-                size = Math.Min(data.Length, Math.Max(0, size));
+            try
+            {
+                if (copySize < size)
+                {
+                    // Zero-initialize unmanaged memory when the source buffer is shorter than the structure..
+                    Marshal.Copy(new byte[size], 0, ptr, size);
+                }
 
-            Marshal.Copy(data, offset, ptr, size);
-            var obj = (T)Marshal.PtrToStructure(ptr, typeof(T));
-            Marshal.FreeHGlobal(ptr);
-
-            return obj;
+                Marshal.Copy(data, offset, ptr, copySize);
+                return (T)Marshal.PtrToStructure(ptr, typeof(T));
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(ptr);
+            }
         }
 
         /// <summary>
         /// Converts the given object back to a byte array.
         /// </summary>
-        /// <typeparam name="T"></typeparam>
-        /// <param name="obj"></param>
-        /// <returns></returns>
+        /// <typeparam name="T">The unmanaged structure type.</typeparam>
+        /// <param name="obj">The structure instance to serialize.</param>
+        /// <returns>The serialized byte array.</returns>
         public static byte[] GetStructureBytes<T>(T obj)
         {
             var size = Marshal.SizeOf(obj);
             var data = new byte[size];
             var ptr = Marshal.AllocHGlobal(size);
-            Marshal.StructureToPtr(obj, ptr, true);
-            Marshal.Copy(ptr, data, 0, size);
-            Marshal.FreeHGlobal(ptr);
-            return data;
+
+            try
+            {
+                Marshal.StructureToPtr(obj, ptr, true);
+                Marshal.Copy(ptr, data, 0, size);
+                return data;
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(ptr);
+            }
         }
 
         /// <summary>
@@ -91,10 +113,10 @@ namespace Steamless.API.PE32
         }
 
         /// <summary>
-        /// Updates the given files PE checksum value. (Path is assumed to be a 32bit PE file.)
+        /// Updates the given file's PE checksum value. (Path is assumed to be a 32-bit PE file.)
         /// </summary>
-        /// <param name="path"></param>
-        /// <returns></returns>
+        /// <param name="path">The path to the PE file.</param>
+        /// <returns><c>true</c> if the checksum was updated; otherwise, <c>false</c>.</returns>
         public static bool UpdateFileChecksum(string path)
         {
             // Obtain the proper checksum for the file..
@@ -102,37 +124,34 @@ namespace Steamless.API.PE32
             if (ret != 0)
                 return false;
 
-            FileStream fStream = null;
             var data = new byte[4];
 
             try
             {
                 // Open the file for reading/writing..
-                fStream = new FileStream(path, FileMode.Open, FileAccess.ReadWrite);
+                using (var fStream = new FileStream(path, FileMode.Open, FileAccess.ReadWrite))
+                {
+                    // Read the starting offset to the file's NT headers..
+                    fStream.Position = (int)Marshal.OffsetOf(typeof(NativeApi32.ImageDosHeader32), "e_lfanew");
+                    if (fStream.Read(data, 0, 4) != 4)
+                        return false;
 
-                // Read the starting offset to the files NT headers..
-                fStream.Position = (int)Marshal.OffsetOf(typeof(NativeApi32.ImageDosHeader32), "e_lfanew");
-                fStream.Read(data, 0, 4);
+                    var offset = BitConverter.ToUInt32(data, 0);
 
-                var offset = BitConverter.ToUInt32(data, 0);
+                    // Move to the file's CheckSum position..
+                    offset += 4 + (uint)Marshal.SizeOf(typeof(NativeApi32.ImageFileHeader32)) + (uint)Marshal.OffsetOf(typeof(NativeApi32.ImageOptionalHeader32), "CheckSum").ToInt32();
+                    fStream.Position = offset;
 
-                // Move to the files CheckSum position..
-                offset += 4 + (uint)Marshal.SizeOf(typeof(NativeApi32.ImageFileHeader32)) + (uint)Marshal.OffsetOf(typeof(NativeApi32.ImageOptionalHeader32), "CheckSum").ToInt32();
-                fStream.Position = offset;
+                    // Overwrite the file checksum..
+                    data = BitConverter.GetBytes(Checksum);
+                    fStream.Write(data, 0, 4);
 
-                // Overwrite the file checksum..
-                data = BitConverter.GetBytes(Checksum);
-                fStream.Write(data, 0, 4);
-
-                return true;
+                    return true;
+                }
             }
             catch
             {
                 return false;
-            }
-            finally
-            {
-                fStream?.Dispose();
             }
         }
 
@@ -143,30 +162,70 @@ namespace Steamless.API.PE32
         ///     Patterns are assumed to be 2 byte hex values with spaces.
         ///     Wildcards are represented by ??.
         /// </summary>
-        /// <param name="data"></param>
-        /// <param name="pattern"></param>
-        /// <returns></returns>
+        /// <param name="data">The byte buffer to scan.</param>
+        /// <param name="pattern">The hex pattern string (e.g. "55 8B EC ?? ??").</param>
+        /// <returns>The zero-based offset of the first match, or -1 if not found.</returns>
         public static long FindPattern(byte[] data, string pattern)
         {
+            if (data == null || string.IsNullOrWhiteSpace(pattern))
+                return -1;
+
             try
             {
                 // Trim the pattern from extra whitespace..
                 var trimPattern = pattern.Replace(" ", "").Trim();
+                if (trimPattern.Length == 0 || (trimPattern.Length & 1) != 0)
+                    return -1;
 
-                // Convert the pattern to a byte array..
-                var patternMask = new List<bool>();
-                var patternData = Enumerable.Range(0, trimPattern.Length).Where(x => x % 2 == 0)
-                                            .Select(x =>
-                                            {
-                                                var bt = trimPattern.Substring(x, 2);
-                                                patternMask.Add(!bt.Contains('?'));
-                                                return bt.Contains('?') ? (byte)0 : Convert.ToByte(bt, 16);
-                                            }).ToArray();
+                var patternLen = trimPattern.Length / 2;
+                if (patternLen > data.Length)
+                    return -1;
 
-                // Scan the given data for our pattern..
-                for (var x = 0; x < data.Length; x++)
+                var patternData = new byte[patternLen];
+                var patternMask = new bool[patternLen];
+                var firstConcrete = -1;
+
+                for (var i = 0; i < patternLen; i++)
                 {
-                    if (!patternData.Where((t, y) => patternMask[y] && t != data[x + y]).Any())
+                    var c1 = trimPattern[i * 2];
+                    var c2 = trimPattern[i * 2 + 1];
+                    if (c1 == '?' || c2 == '?')
+                    {
+                        patternMask[i] = false;
+                    }
+                    else
+                    {
+                        patternMask[i] = true;
+                        patternData[i] = Convert.ToByte(trimPattern.Substring(i * 2, 2), 16);
+                        if (firstConcrete < 0)
+                            firstConcrete = i;
+                    }
+                }
+
+                // Pattern is all wildcards..
+                if (firstConcrete < 0)
+                    return 0;
+
+                var firstByte = patternData[firstConcrete];
+                var limit = data.Length - patternLen;
+
+                // Scan the given data for our pattern without per-byte allocations..
+                for (var x = 0; x <= limit; x++)
+                {
+                    if (data[x + firstConcrete] != firstByte)
+                        continue;
+
+                    var matched = true;
+                    for (var y = 0; y < patternLen; y++)
+                    {
+                        if (patternMask[y] && patternData[y] != data[x + y])
+                        {
+                            matched = false;
+                            break;
+                        }
+                    }
+
+                    if (matched)
                         return (uint)x;
                 }
 

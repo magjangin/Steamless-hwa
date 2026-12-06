@@ -53,8 +53,21 @@ Steamless는 컴파일된 실행 파일(PE32/PE64)에서 SteamStub DRM을 언팩
 ### CLI (Steamless.CLI)
 명령 프롬프트(CMD) 또는 터미널에서 실행합니다:
 ```cmd
+Steamless.CLI.exe [옵션] <실행파일_경로>
 Steamless.CLI.exe --file <실행파일_경로> [옵션]
 ```
+
+주요 옵션:
+- `--quiet`: 디버그 로그 출력 비활성화
+- `--keepbind`: 언팩된 파일에 `.bind` 섹션 유지
+- `--keepstub`: 언팩된 파일에 DOS 스텁 유지
+- `--dumppayload`: 스텁 페이로드를 디스크에 덤프
+- `--dumpdrmp`: `SteamDRMP.dll`을 디스크에 덤프
+- `--realign`: 언팩된 파일 섹션 재정렬
+- `--recalcchecksum`: 언팩된 파일 PE 체크섬 재계산
+- `--exp`: 실험적 기능 사용
+- `--file <path>`: 입력 파일 경로 명시적 지정
+- `-h`, `--help`: 도움말 출력
 
 ---
 

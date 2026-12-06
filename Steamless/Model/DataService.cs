@@ -39,25 +39,26 @@ namespace Steamless.Model
 
     public class DataService : IDataService
     {
+        /// <summary>
+        /// The Steamless API version supported by this host.
+        /// </summary>
         private static readonly Version SteamlessApiVersion = new Version(1, 0);
 
         /// <summary>
         /// Obtains the version of Steamless.
         /// </summary>
-        /// <returns></returns>
+        /// <returns>A task containing the entry assembly version.</returns>
         public Task<Version> GetSteamlessVersion()
         {
-            return Task.Run(() =>
-                {
-                    try
-                    {
-                        return Assembly.GetExecutingAssembly().EntryPoint.DeclaringType?.Assembly.GetName().Version ?? new Version(0, 0, 0, 0);
-                    }
-                    catch
-                    {
-                        return new Version(0, 0, 0, 0);
-                    }
-                });
+            try
+            {
+                var version = Assembly.GetExecutingAssembly().EntryPoint?.DeclaringType?.Assembly.GetName().Version ?? new Version(0, 0, 0, 0);
+                return Task.FromResult(version);
+            }
+            catch
+            {
+                return Task.FromResult(new Version(0, 0, 0, 0));
+            }
         }
 
         /// <summary>
@@ -80,6 +81,11 @@ namespace Steamless.Model
 
                         // Build a path to the plugins folder..
                         var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Plugins");
+                        if (!Directory.Exists(path))
+                        {
+                            Debug.WriteLine($"Plugins directory not found: {path}");
+                            return plugins;
+                        }
 
                         // Loop the DLL files and attempt to load them..
                         foreach (var dll in Directory.GetFiles(path, "*.dll"))
