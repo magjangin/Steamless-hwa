@@ -1,0 +1,19 @@
+<Project>
+  <PropertyGroup>
+    <!-- Reuse Roslyn compiler server across projects for faster compilation -->
+    <UseSharedCompilation>true</UseSharedCompilation>
+    <!-- Enable parallel project builds and deterministic outputs for incremental caching -->
+    <BuildInParallel>true</BuildInParallel>
+    <Deterministic>true</Deterministic>
+    <!-- Generate reference assemblies so downstream projects skip unnecessary rebuilds -->
+    <ProduceReferenceAssembly>true</ProduceReferenceAssembly>
+    <!-- Reduce file-copy retry delay when multiple projects target the same output folder -->
+    <CopyRetryCount>2</CopyRetryCount>
+    <CopyRetryDelayMilliseconds>100</CopyRetryDelayMilliseconds>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+  </PropertyGroup>
+</Project>

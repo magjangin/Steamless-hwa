@@ -129,10 +129,6 @@ namespace Steamless.Unpacker.Variant20.x86
             this.Options = options;
             this.CodeSectionData = null;
             this.CodeSectionIndex = -1;
-            this.PayloadData = null;
-            this.SteamDrmpData = null;
-            this.SteamDrmpOffsets = new List<int>();
-            this.UseFallbackDrmpOffsets = false;
             this.XorKey = 0;
 
             // Parse the file..
@@ -542,26 +538,6 @@ namespace Steamless.Unpacker.Variant20.x86
         /// Gets or sets the DRM stub header.
         /// </summary>
         private dynamic StubHeader { get; set; }
-
-        /// <summary>
-        /// Gets or sets the payload data.
-        /// </summary>
-        public byte[] PayloadData { get; set; }
-
-        /// <summary>
-        /// Gets or sets the SteamDRMP.dll data.
-        /// </summary>
-        public byte[] SteamDrmpData { get; set; }
-
-        /// <summary>
-        /// Gets or sets the list of SteamDRMP.dll offsets.
-        /// </summary>
-        public List<int> SteamDrmpOffsets { get; set; }
-
-        /// <summary>
-        /// Gets or sets if the offsets should be read using fallback values.
-        /// </summary>
-        private bool UseFallbackDrmpOffsets { get; set; }
 
         /// <summary>
         /// Gets or sets the index of the code section.

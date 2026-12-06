@@ -13,6 +13,7 @@ namespace Steamless.Tests
     using Steamless.API.PE;
     using Steamless.API.PE32;
     using Steamless.API.PE64;
+    using Steamless.API.Services;
     using System;
     using System.Collections.Generic;
     using System.IO;
@@ -35,6 +36,9 @@ namespace Steamless.Tests
             RunTest(nameof(TestPeParseHandlesMalformedInputs), TestPeParseHandlesMalformedInputs);
             RunTest(nameof(TestSteamStubCryptoXorAndXtea), TestSteamStubCryptoXorAndXtea);
             RunTest(nameof(TestSteamlessOptionsPropertyChanged), TestSteamlessOptionsPropertyChanged);
+            RunTest(nameof(TestSteamDrmpXteaBlockDecrypt), TestSteamDrmpXteaBlockDecrypt);
+            RunTest(nameof(TestPeFileAlignmentAndBounds), TestPeFileAlignmentAndBounds);
+            RunTest(nameof(TestPluginLoaderMissingAndBuiltPlugins), TestPluginLoaderMissingAndBuiltPlugins);
 
             Console.WriteLine($"\nSummary: {s_Passed} passed, {s_Failed} failed.");
             return s_Failed == 0 ? 0 : 1;
@@ -195,6 +199,61 @@ namespace Steamless.Tests
             opts.RecalculateFileChecksum = true;
             Assert(changed.Count == 2 && changed[0] == nameof(SteamlessOptions.VerboseOutput) && changed[1] == nameof(SteamlessOptions.RecalculateFileChecksum),
                 "Expected PropertyChanged notifications for modified options.");
+        }
+
+        private static void TestSteamDrmpXteaBlockDecrypt()
+        {
+            uint[] keys = { 0x01234567u, 0x89ABCDEFu, 0xFEDCBA98u, 0x76543210u };
+            uint v1 = 0x11112222u;
+            uint v2 = 0x33334444u;
+
+            // Encrypt 32 rounds of XTEA to produce ciphertext, then decrypt with SteamDrmpDecryptPass1
+            const uint delta = 0x9E3779B9u;
+            uint sum = 0;
+            uint e1 = v1 ^ 0x55555555u;
+            uint e2 = v2 ^ 0x55555555u;
+            for (var i = 0; i < 32; i++)
+            {
+                e1 = unchecked(e1 + (((e2 << 4 ^ e2 >> 5) + e2) ^ (sum + keys[sum & 3])));
+                sum = unchecked(sum + delta);
+                e2 = unchecked(e2 + (((e1 << 4 ^ e1 >> 5) + e1) ^ (sum + keys[(sum >> 11) & 3])));
+            }
+
+            var data = new byte[8];
+            Buffer.BlockCopy(BitConverter.GetBytes(e1), 0, data, 0, 4);
+            Buffer.BlockCopy(BitConverter.GetBytes(e2), 0, data, 4, 4);
+
+            SteamStubCrypto.SteamDrmpDecryptPass1(ref data, 8, keys);
+            Assert(BitConverter.ToUInt32(data, 0) == v1, "XTEA Pass1 word 0 mismatch.");
+            Assert(BitConverter.ToUInt32(data, 4) == v2, "XTEA Pass1 word 1 mismatch.");
+        }
+
+        private static void TestPeFileAlignmentAndBounds()
+        {
+            var pe32 = new Pe32File("nonexistent.exe");
+            Assert(pe32.GetAlignment(0x123, 0) == 0x123, "Alignment with 0 must return original value without DivideByZeroException.");
+            Assert(pe32.GetAlignment(0x101, 0x200) == 0x200, "Alignment to 0x200 failed.");
+            Assert(pe32.GetSectionData(-1) == null, "Negative section index must return null.");
+            Assert(pe32.GetSectionData(0) == null, "Out-of-bounds section index 0 on empty PE must return null.");
+        }
+
+        private static void TestPluginLoaderMissingAndBuiltPlugins()
+        {
+            var logService = new LoggingService();
+            var missing = PluginLoader.LoadPlugins(logService, Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")));
+            Assert(missing.Count == 0, "Missing plugins directory must return empty list.");
+
+            // Locate built Plugins directory relative to Steamless.Tests output
+            var baseDir = AppDomain.CurrentDomain.BaseDirectory;
+            var candidate = Path.GetFullPath(Path.Combine(baseDir, @"..\..\..\..\Steamless\bin\x86\Release\Plugins"));
+            if (!Directory.Exists(candidate))
+                candidate = Path.GetFullPath(Path.Combine(baseDir, @"..\..\..\..\Steamless\bin\x86\Debug\Plugins"));
+
+            if (Directory.Exists(candidate))
+            {
+                var loaded = PluginLoader.LoadPlugins(logService, candidate);
+                Assert(loaded.Count >= 7, $"Expected at least 7 built plugins in {candidate}, got {loaded.Count}.");
+            }
         }
     }
 }

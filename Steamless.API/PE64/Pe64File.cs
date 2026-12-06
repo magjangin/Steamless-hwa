@@ -256,7 +256,7 @@ namespace Steamless.API.PE64
         /// <returns></returns>
         public byte[] GetSectionData(int index)
         {
-            if (index < 0 || index >= this.Sections.Count)
+            if (this.Sections == null || this.SectionData == null || index < 0 || index >= this.Sections.Count)
                 return null;
 
             return this.SectionData[index];
@@ -328,7 +328,7 @@ namespace Steamless.API.PE64
         /// <param name="realign">Whether to realign section virtual/raw sizes and offsets.</param>
         public void RebuildSections(bool realign = true)
         {
-            if (this.Sections.Count == 0)
+            if (this.Sections == null || this.Sections.Count == 0)
                 return;
 
             for (var x = 0; x < this.Sections.Count; x++)

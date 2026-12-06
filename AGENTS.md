@@ -10,14 +10,15 @@
 - **UI**: WPF (`Steamless`, MVVM Light 내장 `Embedded/GalaSoft.MvvmLight*.dll`)
 - **역어셈블러**: SharpDisasm (`Steamless.Unpacker.Variant20.x86`, `Variant21.x86` 내장)
 - **빌드 플랫폼**: `x86` 호스트 (`Steamless`, `Steamless.API`, `Steamless.CLI`, 모든 언패커 플러그인; `Steamless.Unpacker.Variant*.x64`는 64비트 PE 파일을 정적 파싱하므로 x86 호스트에서 정상 로드됨)
-- **빌드 명령 (MSBuild)**:
+- **빠른 빌드 & 테스트**:
   ```powershell
-  & "C:\Program Files\Microsoft Visual Studio\18\Community\MSBuild\Current\Bin\MSBuild.exe" Steamless.sln /p:Configuration=Release /t:Rebuild /m /v:minimal
+  .\build.ps1 -Configuration Release -Test
   ```
-- **테스트 실행**:
+- **MSBuild 직접 빌드**:
   ```powershell
-  .\Steamless.Tests\bin\x86\Release\Steamless.Tests.exe
+  & "C:\Program Files\Microsoft Visual Studio\18\Community\MSBuild\Current\Bin\MSBuild.exe" Steamless.sln /p:Configuration=Release /t:Rebuild /m /v:minimal /nr:true
   ```
+- **빌드 최적화 구성**: [Directory.Build.props](file:///H:/source/repos/Steamless-3.1.0.5/Steamless-3.1.0.5/Directory.Build.props) (`UseSharedCompilation`, `BuildInParallel`, `ProduceReferenceAssembly`, `Deterministic`) 및 `Variant21.x86`의 `SharpDisasm.dll` `<Private>False</Private>` 설정으로 병렬 복사 경합(`MSB3026`) 제거.
 - **출력 경로**: `Steamless\bin\x86\Release\` (`Steamless.exe`, `Steamless.CLI.exe`, `Plugins\*.dll`, `Plugins\Steamless.API.xml`)
 
 ## 3. 프로젝트 구조 및 역할
