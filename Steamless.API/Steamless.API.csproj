@@ -21,7 +21,7 @@
     <PlatformTarget>x86</PlatformTarget>
     <OutputPath>..\Steamless\bin\x86\Release\Plugins\</OutputPath>
     <DocumentationFile>..\Steamless\bin\x86\Release\Plugins\Steamless.API.xml</DocumentationFile>
-    <NoWarn>1591</NoWarn>
+    <NoWarn>1591;1587</NoWarn>
     <Optimize>true</Optimize>
   </PropertyGroup>
   <ItemGroup>
