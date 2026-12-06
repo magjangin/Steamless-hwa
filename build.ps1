@@ -23,12 +23,10 @@ if ($Clean) {
 }
 
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-$vsPath = & $vswhere -latest -products * -requires Microsoft.Component.MSBuild -property installationPath
-if (-not $vsPath) {
+$msbuild = & $vswhere -latest -products * -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
+if (-not $msbuild -or -not (Test-Path $msbuild)) {
     throw 'Visual Studio MSBuild was not found.'
 }
-
-$msbuild = Join-Path $vsPath 'MSBuild.exe'
 $target = if ($Rebuild -or $Clean) { 'Rebuild' } else { 'Build' }
 
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
