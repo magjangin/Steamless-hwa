@@ -29,12 +29,14 @@ namespace Steamless.CLI
     using Steamless.API.Model;
     using Steamless.API.Services;
     using System;
+    using System.Collections.Concurrent;
     using System.Collections.Generic;
     using System.IO;
     using System.Reflection;
 
     internal class Program
     {
+        private static readonly ConcurrentDictionary<string, Assembly> s_AssemblyCache = new ConcurrentDictionary<string, Assembly>(StringComparer.OrdinalIgnoreCase);
 
         /// <summary>
         /// Prints the Steamless header information.
@@ -87,14 +89,53 @@ namespace Steamless.CLI
         }
 
         /// <summary>
+        /// Resolves assemblies from embedded resources or the Plugins folder without depending on Steamless.API.
+        /// </summary>
+        private static Assembly OnAssemblyResolve(object sender, ResolveEventArgs e)
+        {
+            var commaIndex = e.Name.IndexOf(",", StringComparison.InvariantCultureIgnoreCase);
+            var name = commaIndex >= 0 ? e.Name.Substring(0, commaIndex) : e.Name.Replace(".dll", "");
+
+            if (name.EndsWith(".resources", StringComparison.OrdinalIgnoreCase))
+                return null;
+
+            return s_AssemblyCache.GetOrAdd(name, key =>
+            {
+                var execAsm = Assembly.GetExecutingAssembly();
+                var entryNs = execAsm.EntryPoint?.DeclaringType?.Namespace ?? typeof(Program).Namespace;
+                var fullName = $"{entryNs}.Embedded.{new AssemblyName(e.Name).Name}.dll";
+
+                using (var stream = execAsm.GetManifestResourceStream(fullName))
+                {
+                    if (stream == null)
+                    {
+                        var f = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Plugins", key + ".dll");
+                        return File.Exists(f) ? Assembly.Load(File.ReadAllBytes(f)) : null;
+                    }
+
+                    var data = new byte[stream.Length];
+                    var offset = 0;
+                    while (offset < data.Length)
+                    {
+                        var read = stream.Read(data, offset, data.Length - offset);
+                        if (read == 0)
+                            break;
+                        offset += read;
+                    }
+
+                    return Assembly.Load(data);
+                }
+            });
+        }
+
+        /// <summary>
         /// Application entry point.
         /// </summary>
         /// <param name="args"></param>
         static int Main(string[] args)
         {
-            // AssemblyResolve override to load modules from the Plugins folder..
-            AppDomain.CurrentDomain.AssemblyResolve += (sender, e) =>
-                PluginLoader.ResolveAssembly(Assembly.GetExecutingAssembly(), typeof(Program).Namespace, e);
+            // AssemblyResolve override must not reference Steamless.API types before Steamless.API.dll is loaded..
+            AppDomain.CurrentDomain.AssemblyResolve += OnAssemblyResolve;
 
             return Program.Run(args);
         }
