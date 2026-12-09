@@ -80,8 +80,17 @@ namespace Steamless.ViewModel
             this.OnShowAboutViewCommand = new RelayCommand(() => this.ShowAboutView = !this.ShowAboutView);
             this.OnOpenHyperlinkCommand = new RelayCommand<object>(o =>
             {
-                if (o is Hyperlink link)
-                    Process.Start(link.NavigateUri.AbsoluteUri);
+                if (o is Hyperlink link && link.NavigateUri != null)
+                {
+                    try
+                    {
+                        Process.Start(new ProcessStartInfo(link.NavigateUri.AbsoluteUri) { UseShellExecute = true });
+                    }
+                    catch
+                    {
+                        // Ignore shell launch errors for invalid/unavailable URL handlers..
+                    }
+                }
             });
             this.OnDragDropCommand = new RelayCommand<DragEventArgs>(this.InputFileDragDrop);
             this.OnPreviewDragEnterCommand = new RelayCommand<DragEventArgs>(this.InputFilePreviewDragEnter);
@@ -230,7 +239,7 @@ namespace Steamless.ViewModel
         /// <param name="args"></param>
         private static void WindowMouseDown(MouseButtonEventArgs args)
         {
-            if (Application.Current.MainWindow != null)
+            if (args != null && args.ChangedButton == MouseButton.Left && Application.Current?.MainWindow != null)
                 Application.Current.MainWindow.DragMove();
         }
 

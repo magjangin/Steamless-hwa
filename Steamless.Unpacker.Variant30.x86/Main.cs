@@ -109,13 +109,18 @@ namespace Steamless.Unpacker.Variant30.x86
             if (offset == -1)
             {
                 offset = Pe32Helpers.FindPattern(bind, "55 8B EC 81 EC ?? ?? ?? ?? 53 ?? ?? ?? ?? ?? 8D 83");
-                if (offset == -1)
+                if (offset == -1 || offset + 26 > bind.Length)
                     return 0;
 
                 headerSize = (uint)BitConverter.ToInt32(bind, (int)offset + 22);
             }
             else
+            {
+                if (offset + 20 > bind.Length)
+                    return 0;
+
                 headerSize = (uint)BitConverter.ToInt32(bind, (int)offset + 16);
+            }
 
             return headerSize;
         }
@@ -276,6 +281,9 @@ namespace Steamless.Unpacker.Variant30.x86
             this.Log(" --> File has payload data!", LogMessageType.Debug);
 
             // Obtain and decode the payload..
+            if (payloadAddr > (uint)this.File.FileData.Length || payloadSize > (uint)this.File.FileData.Length - payloadAddr)
+                return false;
+
             var payload = new byte[payloadSize];
             Array.Copy(this.File.FileData, payloadAddr, payload, 0, payloadSize);
             this.XorKey = SteamStubHelpers.SteamXor(ref payload, payloadSize, this.XorKey);
@@ -317,6 +325,9 @@ namespace Steamless.Unpacker.Variant30.x86
             {
                 // Obtain the SteamDRMP.dll file address and data..
                 var drmpAddr = this.File.GetFileOffsetFromRva(this.TlsAsOep ? this.TlsOepRva - this.StubHeader.BindSectionOffset + this.StubHeader.DRMPDllOffset : this.File.NtHeaders.OptionalHeader.AddressOfEntryPoint - this.StubHeader.BindSectionOffset + this.StubHeader.DRMPDllOffset);
+                if (drmpAddr > (uint)this.File.FileData.Length || this.StubHeader.DRMPDllSize > (uint)this.File.FileData.Length - drmpAddr)
+                    return false;
+
                 var drmpData = new byte[this.StubHeader.DRMPDllSize];
                 Array.Copy(this.File.FileData, drmpAddr, drmpData, 0, drmpData.Length);
 
@@ -418,12 +429,14 @@ namespace Steamless.Unpacker.Variant30.x86
                 Array.Copy(this.StubHeader.CodeSectionStolenData, 0, codeSectionData, 0, this.StubHeader.CodeSectionStolenData.Length);
                 Array.Copy(this.File.FileData, this.File.GetFileOffsetFromRva(codeSection.VirtualAddress), codeSectionData, this.StubHeader.CodeSectionStolenData.Length, codeSection.SizeOfRawData);
 
-                // Create the AES decryption helper..
-                var aes = new AesHelper(this.StubHeader.AES_Key, this.StubHeader.AES_IV);
-                aes.RebuildIv(this.StubHeader.AES_IV);
+                // Create the AES decryption helper and decrypt the code section data..
+                byte[] data;
+                using (var aes = new AesHelper(this.StubHeader.AES_Key, this.StubHeader.AES_IV))
+                {
+                    aes.RebuildIv(this.StubHeader.AES_IV);
+                    data = aes.Decrypt(codeSectionData, CipherMode.CBC, PaddingMode.None);
+                }
 
-                // Decrypt the code section data..
-                var data = aes.Decrypt(codeSectionData, CipherMode.CBC, PaddingMode.None);
                 if (data == null)
                     return false;
 
@@ -492,8 +505,7 @@ namespace Steamless.Unpacker.Variant30.x86
                     fStream.Position = section.PointerToRawData;
 
                     // Write the sections raw data..
-                    var sectionIndex = this.File.Sections.IndexOf(section);
-                    if (sectionIndex == this.CodeSectionIndex)
+                    if (x == this.CodeSectionIndex)
                         fStream.WriteBytes(this.CodeSectionData ?? sectionData);
                     else
                         fStream.WriteBytes(sectionData);

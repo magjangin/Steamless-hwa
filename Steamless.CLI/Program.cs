@@ -49,8 +49,9 @@ namespace Steamless.CLI
             Console.WriteLine(" /        \\|  | \\  ___/ / __ \\|  Y Y  \\  |_\\  ___/ \\___ \\ \\___ \\ ");
             Console.WriteLine("/_______  /|__|  \\___  >____  /__|_|  /____/\\___  >____  >____  >");
             Console.WriteLine("        \\/           \\/     \\/      \\/          \\/     \\/     \\/ \n");
-            Console.WriteLine("Steamless - SteamStub DRM Remover");
-            Console.WriteLine("by atom0s\n");
+            var version = Assembly.GetExecutingAssembly().GetName().Version;
+            Console.WriteLine($"Steamless-hwa v{version} - SteamStub DRM Remover");
+            Console.WriteLine("by atom0s (maintained by Hwa-young-wang)\n");
             Console.WriteLine("GitHub    : https://github.com/atom0s/Steamless");
             Console.WriteLine("Homepage  : https://atom0s.com");
             Console.WriteLine("Donations : https://paypal.me/atom0s");
@@ -75,6 +76,7 @@ namespace Steamless.CLI
             Console.WriteLine("    --recalcchecksum - Recalculates the unpacked file checksum.");
             Console.WriteLine("    --exp            - Use experimental features.");
             Console.WriteLine("    --file <path>    - Specifies the input file path.");
+            Console.WriteLine("    -v, --version    - Displays the Steamless CLI version.");
             Console.WriteLine("    -h, --help       - Displays this help message.");
         }
 
@@ -99,20 +101,23 @@ namespace Steamless.CLI
             if (name.EndsWith(".resources", StringComparison.OrdinalIgnoreCase))
                 return null;
 
-            return s_AssemblyCache.GetOrAdd(name, key =>
+            if (s_AssemblyCache.TryGetValue(name, out var cached))
+                return cached;
+
+            var execAsm = Assembly.GetExecutingAssembly();
+            var entryNs = execAsm.EntryPoint?.DeclaringType?.Namespace ?? typeof(Program).Namespace;
+            var fullName = $"{entryNs}.Embedded.{new AssemblyName(e.Name).Name}.dll";
+            Assembly resolved;
+
+            using (var stream = execAsm.GetManifestResourceStream(fullName))
             {
-                var execAsm = Assembly.GetExecutingAssembly();
-                var entryNs = execAsm.EntryPoint?.DeclaringType?.Namespace ?? typeof(Program).Namespace;
-                var fullName = $"{entryNs}.Embedded.{new AssemblyName(e.Name).Name}.dll";
-
-                using (var stream = execAsm.GetManifestResourceStream(fullName))
+                if (stream == null)
                 {
-                    if (stream == null)
-                    {
-                        var f = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Plugins", key + ".dll");
-                        return File.Exists(f) ? Assembly.Load(File.ReadAllBytes(f)) : null;
-                    }
-
+                    var f = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Plugins", name + ".dll");
+                    resolved = File.Exists(f) ? Assembly.Load(File.ReadAllBytes(f)) : null;
+                }
+                else
+                {
                     var data = new byte[stream.Length];
                     var offset = 0;
                     while (offset < data.Length)
@@ -123,9 +128,14 @@ namespace Steamless.CLI
                         offset += read;
                     }
 
-                    return Assembly.Load(data);
+                    resolved = Assembly.Load(data);
                 }
-            });
+            }
+
+            if (resolved != null)
+                s_AssemblyCache.TryAdd(name, resolved);
+
+            return resolved;
         }
 
         /// <summary>
@@ -203,6 +213,10 @@ namespace Steamless.CLI
                     case "--exp":
                         opts.UseExperimentalFeatures = true;
                         break;
+                    case "--version":
+                    case "-v":
+                        Console.WriteLine($"Steamless.CLI {Assembly.GetExecutingAssembly().GetName().Version}");
+                        return 0;
                     case "--help":
                     case "-h":
                     case "/?":
@@ -256,16 +270,23 @@ namespace Steamless.CLI
             // Loop through the plugins and try to unpack the file..
             foreach (var p in plugins)
             {
-                // Check if the plugin can process the file..
-                if (p.CanProcessFile(file))
+                try
                 {
-                    var ret = p.ProcessFile(file, opts);
+                    // Check if the plugin can process the file..
+                    if (p.CanProcessFile(file))
+                    {
+                        var ret = p.ProcessFile(file, opts);
 
-                    logService.OnAddLogMessage(null, !ret
-                        ? new LogMessageEventArgs("Failed to unpack file.", LogMessageType.Error)
-                        : new LogMessageEventArgs("Successfully unpacked file!", LogMessageType.Success));
+                        logService.OnAddLogMessage(null, !ret
+                            ? new LogMessageEventArgs($"Failed to unpack file with {p.Name}.", LogMessageType.Error)
+                            : new LogMessageEventArgs("Successfully unpacked file!", LogMessageType.Success));
 
-                    if (ret) return 0;
+                        if (ret) return 0;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    logService.OnAddLogMessage(null, new LogMessageEventArgs($"Plugin '{p.Name}' threw an unhandled exception: {ex.Message}", LogMessageType.Error));
                 }
             }
 

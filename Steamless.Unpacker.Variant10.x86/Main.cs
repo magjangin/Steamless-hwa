@@ -179,11 +179,18 @@ namespace Steamless.Unpacker.Variant10.x86
                 return false;
 
             // Read the needed header information..
+            if (offset + 17 > bind.Length)
+                return false;
+
             var headerPointer = BitConverter.ToUInt32(bind, (int)offset + 8);
             var headerSize = BitConverter.ToUInt32(bind, (int)offset + 13) * 4;
+            if (headerSize == 0 || headerPointer < this.File.NtHeaders.OptionalHeader.ImageBase)
+                return false;
 
             // Calculate the file offset from the pointer..
             var fileOffset = this.File.GetFileOffsetFromRva(headerPointer - this.File.NtHeaders.OptionalHeader.ImageBase);
+            if (fileOffset > (uint)this.File.FileData.Length || headerSize > (uint)this.File.FileData.Length - fileOffset)
+                return false;
 
             // Read the header data..
             var headerData = new byte[headerSize];

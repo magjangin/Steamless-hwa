@@ -102,8 +102,11 @@ namespace Steamless.API.PE64
                     var offset = BitConverter.ToUInt32(data, 0);
 
                     // Move to the file's CheckSum position..
-                    offset += 4 + (uint)Marshal.SizeOf(typeof(NativeApi64.ImageFileHeader64)) + (uint)Marshal.OffsetOf(typeof(NativeApi64.ImageOptionalHeader64), "CheckSum").ToInt32();
-                    fStream.Position = offset;
+                    var checksumOffset = (long)offset + 4L + Marshal.SizeOf(typeof(NativeApi64.ImageFileHeader64)) + Marshal.OffsetOf(typeof(NativeApi64.ImageOptionalHeader64), "CheckSum").ToInt64();
+                    if (checksumOffset < 0 || checksumOffset + 4 > fStream.Length)
+                        return false;
+
+                    fStream.Position = checksumOffset;
 
                     // Overwrite the file checksum..
                     data = BitConverter.GetBytes(Checksum);

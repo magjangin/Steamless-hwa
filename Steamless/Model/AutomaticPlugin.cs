@@ -105,36 +105,53 @@ namespace Steamless.Model
         public override bool ProcessFile(string file, SteamlessOptions options)
         {
             // Obtain the view model locator..
-            var vml = Application.Current.FindResource("ViewModelLocator") as ViewModelLocator;
+            var vml = Application.Current?.FindResource("ViewModelLocator") as ViewModelLocator;
 
-            // Obtain the plugins..
-            var plugins = vml?.MainWindow.Plugins;
+            // Obtain a snapshot of the plugins..
+            var plugins = vml?.MainWindow?.Plugins?.ToList();
             if (plugins == null || plugins.Count == 0)
                 return false;
 
-            // Query the plugin list for a plugin to process the file..
-            var ret = (from p in plugins where p != this where p.CanProcessFile(file) select p.ProcessFile(file, options)).FirstOrDefault();
-            if (ret)
-                return ret;
+            // Try each compatible plugin in order until one succeeds (matching CLI behavior)..
+            foreach (var p in plugins)
+            {
+                if (p == null || p == this)
+                    continue;
+
+                try
+                {
+                    if (p.CanProcessFile(file) && p.ProcessFile(file, options))
+                        return true;
+                }
+                catch (Exception ex)
+                {
+                    this.Log($"플러그인 '{p.Name}' 실행 중 예외가 발생했습니다: {ex.Message}", LogMessageType.Error);
+                }
+            }
 
             // Determine if the file was not packed with SteamStub..
             try
             {
                 // First attempt to read the file as 32bit..
-                dynamic f = new Pe32File(file);
+                var pe32 = new Pe32File(file);
 
-                if (f.Parse())
+                if (pe32.Parse())
                 {
-                    // Check if the file is 64bit..
-                    if (f.IsFile64Bit())
+                    bool hasBind;
+                    if (pe32.IsFile64Bit())
                     {
-                        f = new Pe64File(file);
-                        if (!f.Parse())
+                        var pe64 = new Pe64File(file);
+                        if (!pe64.Parse())
                             return false;
+                        hasBind = pe64.HasSection(".bind");
+                    }
+                    else
+                    {
+                        hasBind = pe32.HasSection(".bind");
                     }
 
                     // Ensure the file had a .bind section..
-                    if (!f.HasSection(".bind"))
+                    if (!hasBind)
                     {
                         this.Log("", LogMessageType.Error);
                         this.Log("이 파일은 SteamStub로 패킹되지 않은 것으로 보입니다!", LogMessageType.Error);

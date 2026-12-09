@@ -60,20 +60,23 @@ namespace Steamless
             if (name.EndsWith(".resources", StringComparison.OrdinalIgnoreCase))
                 return null;
 
-            return s_AssemblyCache.GetOrAdd(name, key =>
+            if (s_AssemblyCache.TryGetValue(name, out var cached))
+                return cached;
+
+            var execAsm = Assembly.GetExecutingAssembly();
+            var entryNs = execAsm.EntryPoint?.DeclaringType?.Namespace ?? typeof(App).Namespace;
+            var fullName = $"{entryNs}.Embedded.{new AssemblyName(args.Name).Name}.dll";
+            Assembly resolved;
+
+            using (var stream = execAsm.GetManifestResourceStream(fullName))
             {
-                var execAsm = Assembly.GetExecutingAssembly();
-                var entryNs = execAsm.EntryPoint?.DeclaringType?.Namespace ?? typeof(App).Namespace;
-                var fullName = $"{entryNs}.Embedded.{new AssemblyName(args.Name).Name}.dll";
-
-                using (var stream = execAsm.GetManifestResourceStream(fullName))
+                if (stream == null)
                 {
-                    if (stream == null)
-                    {
-                        var file = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Plugins", key + ".dll");
-                        return File.Exists(file) ? Assembly.Load(File.ReadAllBytes(file)) : null;
-                    }
-
+                    var file = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Plugins", name + ".dll");
+                    resolved = File.Exists(file) ? Assembly.Load(File.ReadAllBytes(file)) : null;
+                }
+                else
+                {
                     var data = new byte[stream.Length];
                     var offset = 0;
                     while (offset < data.Length)
@@ -84,9 +87,14 @@ namespace Steamless
                         offset += read;
                     }
 
-                    return Assembly.Load(data);
+                    resolved = Assembly.Load(data);
                 }
-            });
+            }
+
+            if (resolved != null)
+                s_AssemblyCache.TryAdd(name, resolved);
+
+            return resolved;
         }
     }
 }

@@ -39,6 +39,10 @@ namespace Steamless.Tests
             RunTest(nameof(TestSteamDrmpXteaBlockDecrypt), TestSteamDrmpXteaBlockDecrypt);
             RunTest(nameof(TestPeFileAlignmentAndBounds), TestPeFileAlignmentAndBounds);
             RunTest(nameof(TestPluginLoaderMissingAndBuiltPlugins), TestPluginLoaderMissingAndBuiltPlugins);
+            RunTest(nameof(TestFindPatternTwoAnchorAndLargeBuffer), TestFindPatternTwoAnchorAndLargeBuffer);
+            RunTest(nameof(TestPeParseOverlayWithTrailingBssAndReuse), TestPeParseOverlayWithTrailingBssAndReuse);
+            RunTest(nameof(TestPeParseRejectsCorruptSectionTable), TestPeParseRejectsCorruptSectionTable);
+            RunTest(nameof(TestCryptoAndAlignmentDefensiveGuards), TestCryptoAndAlignmentDefensiveGuards);
 
             Console.WriteLine($"\nSummary: {s_Passed} passed, {s_Failed} failed.");
             return s_Failed == 0 ? 0 : 1;
@@ -254,6 +258,150 @@ namespace Steamless.Tests
                 var loaded = PluginLoader.LoadPlugins(logService, candidate);
                 Assert(loaded.Count >= 7, $"Expected at least 7 built plugins in {candidate}, got {loaded.Count}.");
             }
+        }
+
+        private static void TestFindPatternTwoAnchorAndLargeBuffer()
+        {
+            // Leading and trailing wildcards, single-byte concrete pattern, and large buffer scan
+            var small = new byte[] { 0x10, 0x20, 0x30, 0x40, 0x50 };
+            Assert(PeCommon.FindPattern(small, "?? 20 ?? 40 ??") == 0, "Leading/trailing wildcard match failed.");
+            Assert(PeCommon.FindPattern(small, "?? ?? 30") == 0, "Single concrete byte with leading wildcards failed.");
+            Assert(PeCommon.FindPattern(small, "50") == 4, "Single concrete byte at end failed.");
+
+            var large = new byte[256 * 1024];
+            var targetOffset = large.Length - 12;
+            large[targetOffset + 0] = 0xDE;
+            large[targetOffset + 1] = 0xAD;
+            large[targetOffset + 2] = 0x99;
+            large[targetOffset + 3] = 0xBE;
+            large[targetOffset + 4] = 0xEF;
+            Assert(PeCommon.FindPattern(large, "DE AD ?? BE EF") == targetOffset, "Large buffer 2-anchor pattern match failed.");
+        }
+
+        private static void TestPeParseOverlayWithTrailingBssAndReuse()
+        {
+            var tmpWithOverlay = Path.GetTempFileName();
+            var tmpNoOverlay = Path.GetTempFileName();
+            try
+            {
+                // Build a minimal valid PE32 with 2 sections: .text (raw 0x200..0x400) and .bss (SizeOfRawData = 0) + 16-byte overlay
+                var dos = new NativeApi32.ImageDosHeader32 { e_magic = 0x5A4D, e_lfanew = 0x40 };
+                var nt = new NativeApi32.ImageNtHeaders32
+                {
+                    Signature = 0x00004550,
+                    FileHeader = new NativeApi32.ImageFileHeader32
+                    {
+                        Machine = (ushort)NativeApi32.MachineType.I386,
+                        NumberOfSections = 2,
+                        SizeOfOptionalHeader = (ushort)Marshal.SizeOf(typeof(NativeApi32.ImageOptionalHeader32))
+                    },
+                    OptionalHeader = new NativeApi32.ImageOptionalHeader32
+                    {
+                        Magic = (NativeApi32.MagicType)0x10B,
+                        SectionAlignment = 0x1000,
+                        FileAlignment = 0x200,
+                        ImageBase = 0x00400000
+                    }
+                };
+                var textSec = new NativeApi32.ImageSectionHeader32
+                {
+                    Name = ".text\0\0\0".ToCharArray(),
+                    VirtualSize = 0x200,
+                    VirtualAddress = 0x1000,
+                    SizeOfRawData = 0x200,
+                    PointerToRawData = 0x200
+                };
+                var bssSec = new NativeApi32.ImageSectionHeader32
+                {
+                    Name = ".bss\0\0\0\0".ToCharArray(),
+                    VirtualSize = 0x1000,
+                    VirtualAddress = 0x2000,
+                    SizeOfRawData = 0,
+                    PointerToRawData = 0
+                };
+
+                var baseBuf = new byte[0x400];
+                var dosBytes = Pe32Helpers.GetStructureBytes(dos);
+                var ntBytes = Pe32Helpers.GetStructureBytes(nt);
+                var s1Bytes = Pe32Helpers.GetStructureBytes(textSec);
+                var s2Bytes = Pe32Helpers.GetStructureBytes(bssSec);
+
+                Buffer.BlockCopy(dosBytes, 0, baseBuf, 0, dosBytes.Length);
+                Buffer.BlockCopy(ntBytes, 0, baseBuf, 0x40, ntBytes.Length);
+                var secOff = 0x40 + ntBytes.Length;
+                Buffer.BlockCopy(s1Bytes, 0, baseBuf, secOff, s1Bytes.Length);
+                Buffer.BlockCopy(s2Bytes, 0, baseBuf, secOff + s1Bytes.Length, s2Bytes.Length);
+
+                var overlay = Encoding.ASCII.GetBytes("OVERLAY_TEST_123");
+                var withOverlay = new byte[baseBuf.Length + overlay.Length];
+                Buffer.BlockCopy(baseBuf, 0, withOverlay, 0, baseBuf.Length);
+                Buffer.BlockCopy(overlay, 0, withOverlay, baseBuf.Length, overlay.Length);
+
+                File.WriteAllBytes(tmpWithOverlay, withOverlay);
+                File.WriteAllBytes(tmpNoOverlay, baseBuf);
+
+                var pe = new Pe32File(tmpWithOverlay);
+                Assert(pe.Parse(), "Minimal PE32 with trailing BSS and overlay should parse.");
+                Assert(pe.OverlayData != null && pe.OverlayData.SequenceEqual(overlay),
+                    $"Overlay mismatch with trailing BSS section (got {pe.OverlayData?.Length ?? -1} bytes).");
+
+                // Reuse the same Pe32File instance on a file without overlay: OverlayData must reset to null
+                Assert(pe.Parse(tmpNoOverlay), "Reusing Pe32File instance should parse cleanly.");
+                Assert(pe.OverlayData == null, "OverlayData must be cleared when re-parsing a file without overlay.");
+            }
+            finally
+            {
+                if (File.Exists(tmpWithOverlay)) File.Delete(tmpWithOverlay);
+                if (File.Exists(tmpNoOverlay)) File.Delete(tmpNoOverlay);
+            }
+        }
+
+        private static void TestPeParseRejectsCorruptSectionTable()
+        {
+            var tmp = Path.GetTempFileName();
+            try
+            {
+                var dos = new NativeApi32.ImageDosHeader32 { e_magic = 0x5A4D, e_lfanew = 0x40 };
+                var nt = new NativeApi32.ImageNtHeaders32
+                {
+                    Signature = 0x00004550,
+                    FileHeader = new NativeApi32.ImageFileHeader32
+                    {
+                        Machine = (ushort)NativeApi32.MachineType.I386,
+                        NumberOfSections = 500, // exceeds file length
+                        SizeOfOptionalHeader = (ushort)Marshal.SizeOf(typeof(NativeApi32.ImageOptionalHeader32))
+                    }
+                };
+                var buf = new byte[0x200];
+                var dosBytes = Pe32Helpers.GetStructureBytes(dos);
+                var ntBytes = Pe32Helpers.GetStructureBytes(nt);
+                Buffer.BlockCopy(dosBytes, 0, buf, 0, dosBytes.Length);
+                Buffer.BlockCopy(ntBytes, 0, buf, 0x40, ntBytes.Length);
+                File.WriteAllBytes(tmp, buf);
+
+                var pe = new Pe32File(tmp);
+                Assert(!pe.Parse(), "Pe32File.Parse should safely reject corrupt NumberOfSections exceeding file bounds.");
+            }
+            finally
+            {
+                if (File.Exists(tmp)) File.Delete(tmp);
+            }
+        }
+
+        private static void TestCryptoAndAlignmentDefensiveGuards()
+        {
+            uint[] res = null;
+            SteamStubCrypto.SteamDrmpDecryptPass2(ref res, new uint[4], 1, 2); // must not throw
+            res = new uint[2];
+            SteamStubCrypto.SteamDrmpDecryptPass2(ref res, new uint[2], 1, 2); // short keys must not throw
+
+            using (var aes = new AesHelper(new byte[32], new byte[16]))
+            {
+                Assert(!aes.RebuildIv(new byte[4]), "RebuildIv must reject IV shorter than 16 bytes.");
+            }
+
+            var pe32 = new Pe32File();
+            Assert(pe32.GetAlignment(uint.MaxValue, 0x1000) == uint.MaxValue, "GetAlignment must not overflow uint.MaxValue.");
         }
     }
 }

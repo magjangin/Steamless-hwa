@@ -79,7 +79,7 @@ namespace Steamless.API.PE
 
             try
             {
-                Marshal.StructureToPtr(obj, ptr, true);
+                Marshal.StructureToPtr(obj, ptr, false);
                 Marshal.Copy(ptr, data, 0, size);
                 return data;
             }
@@ -113,6 +113,7 @@ namespace Steamless.API.PE
                 var patternData = new byte[patternLen];
                 var patternMask = new bool[patternLen];
                 var firstConcrete = -1;
+                var lastConcrete = -1;
 
                 for (var i = 0; i < patternLen; i++)
                 {
@@ -128,6 +129,7 @@ namespace Steamless.API.PE
                         patternData[i] = Convert.ToByte(trimPattern.Substring(i * 2, 2), 16);
                         if (firstConcrete < 0)
                             firstConcrete = i;
+                        lastConcrete = i;
                     }
                 }
 
@@ -135,25 +137,35 @@ namespace Steamless.API.PE
                     return 0;
 
                 var firstByte = patternData[firstConcrete];
+                var lastByte = patternData[lastConcrete];
                 var limit = data.Length - patternLen;
+                var searchEnd = limit + firstConcrete;
 
-                for (var x = 0; x <= limit; x++)
+                var pos = Array.IndexOf(data, firstByte, firstConcrete, searchEnd - firstConcrete + 1);
+                while (pos >= 0)
                 {
-                    if (data[x + firstConcrete] != firstByte)
-                        continue;
-
-                    var matched = true;
-                    for (var y = 0; y < patternLen; y++)
+                    var x = pos - firstConcrete;
+                    if (data[x + lastConcrete] == lastByte)
                     {
-                        if (patternMask[y] && patternData[y] != data[x + y])
+                        var matched = true;
+                        for (var y = firstConcrete + 1; y < lastConcrete; y++)
                         {
-                            matched = false;
-                            break;
+                            if (patternMask[y] && patternData[y] != data[x + y])
+                            {
+                                matched = false;
+                                break;
+                            }
                         }
+
+                        if (matched)
+                            return (uint)x;
                     }
 
-                    if (matched)
-                        return (uint)x;
+                    var nextStart = pos + 1;
+                    if (nextStart > searchEnd)
+                        break;
+
+                    pos = Array.IndexOf(data, firstByte, nextStart, searchEnd - nextStart + 1);
                 }
 
                 return -1;

@@ -34,12 +34,23 @@ Steamless는 컴파일된 실행 파일(PE32/PE64)에서 SteamStub DRM을 언팩
 
 ---
 
-## ⚙️ 빌드 방법
+## ⚙️ 빌드 및 배포 방법
 
+### 빠른 빌드 스크립트 (권장)
+PowerShell에서 `build.ps1`을 사용하면 Visual Studio `MSBuild.exe`를 자동 탐지하여 병렬 빌드·테스트·배포 번들 스테이징을 한 번에 수행합니다:
+
+```powershell
+.\build.ps1 -Configuration Release -Test                 # 증분 빌드 + build\Release\ 스테이징 + 단위 테스트
+.\build.ps1 -Configuration Release -Clean -Test          # bin/obj/build 청소 후 클린 빌드 + 단위 테스트
+.\build.ps1 -Configuration Release -Clean -Test -Package # 클린 빌드 + 테스트 + 릴리즈 ZIP 아카이브 생성
+```
+
+- 실행 가능 산출물 경로: `build\Release\` (`Steamless.exe`, `Steamless.CLI.exe`, `Plugins\*.dll`)
+- 릴리즈 압축 아카이브: `build\Steamless-hwa-v<version>.zip`
+
+### Visual Studio 수동 빌드
 1. **Visual Studio 2022** 이상 버전으로 `Steamless.sln` 솔루션 파일을 엽니다.
-2. 빌드 구성을 `Release`로 설정하고 대상 플랫폼을 `Any CPU`, `x86`, 또는 `x64`로 지정합니다.
-3. NuGet 패키지 복원이 자동으로 진행되지 않을 경우 수동으로 복원합니다.
-4. 솔루션을 빌드합니다.
+2. 빌드 구성을 `Release`로 설정하고 솔루션을 빌드합니다.
 
 ---
 
@@ -68,7 +79,14 @@ Steamless.CLI.exe --file <실행파일_경로> [옵션]
 - `--recalcchecksum`: 언팩된 파일 PE 체크섬 재계산
 - `--exp`: 실험적 기능 사용
 - `--file <path>`: 입력 파일 경로 명시적 지정
+- `-v`, `--version`: Steamless CLI 버전 출력
 - `-h`, `--help`: 도움말 출력
+
+---
+
+## 📋 변경 이력
+
+자세한 개선 및 수정 내역은 [CHANGELOG.md](CHANGELOG.md)를 참고하세요.
 
 ---
 

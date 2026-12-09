@@ -36,6 +36,9 @@ namespace Steamless.API.Extensions
         /// <param name="data"></param>
         public static void WriteBytes(this FileStream fStream, byte[] data)
         {
+            if (fStream == null || data == null || data.Length == 0)
+                return;
+
             fStream.Write(data, 0, data.Length);
         }
     }

@@ -26,7 +26,6 @@
 namespace Steamless.API.Crypto
 {
     using System;
-    using System.Collections.Generic;
     using System.IO;
     using System.Security.Cryptography;
 
@@ -121,6 +120,9 @@ namespace Steamless.API.Crypto
             // Use the current iv if none is set..
             if (iv == null)
                 iv = this.m_OriginalIv;
+
+            if (iv.Length < this.m_OriginalIv.Length)
+                return false;
 
             try
             {

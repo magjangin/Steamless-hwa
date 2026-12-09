@@ -71,6 +71,7 @@ namespace Steamless.API.PE64
             this.DosStubData = null;
             this.Sections = new List<NativeApi64.ImageSectionHeader64>();
             this.SectionData = new List<byte[]>();
+            this.OverlayData = null;
             this.TlsDirectory = new NativeApi64.ImageTlsDirectory64();
             this.TlsCallbacks = new List<ulong>();
 
@@ -79,7 +80,14 @@ namespace Steamless.API.PE64
                 return false;
 
             // Read the file data..
-            this.FileData = File.ReadAllBytes(this.FilePath);
+            try
+            {
+                this.FileData = File.ReadAllBytes(this.FilePath);
+            }
+            catch
+            {
+                return false;
+            }
 
             // Ensure we have valid data by the overall length..
             if (this.FileData.Length < (Marshal.SizeOf(typeof(NativeApi64.ImageDosHeader64)) + Marshal.SizeOf(typeof(NativeApi64.ImageNtHeaders64))))
@@ -109,6 +117,14 @@ namespace Steamless.API.PE64
                 Array.Copy(this.FileData, (int)this.DosStubOffset, this.DosStubData, 0, (int)this.DosStubSize);
             }
 
+            // Validate section header table bounds before reading sections..
+            var sectionHeaderSize = Marshal.SizeOf(typeof(NativeApi64.ImageSectionHeader64));
+            var optionalHeaderOffset = Marshal.OffsetOf(typeof(NativeApi64.ImageNtHeaders64), "OptionalHeader").ToInt64();
+            var sectionTableOffset = (long)this.DosHeader.e_lfanew + optionalHeaderOffset + this.NtHeaders.FileHeader.SizeOfOptionalHeader;
+            var sectionTableEnd = sectionTableOffset + ((long)this.NtHeaders.FileHeader.NumberOfSections * sectionHeaderSize);
+            if (sectionTableOffset < 0 || sectionTableEnd > this.FileData.Length)
+                return false;
+
             // Read the file sections..
             for (var x = 0; x < this.NtHeaders.FileHeader.NumberOfSections; x++)
             {
@@ -128,15 +144,24 @@ namespace Steamless.API.PE64
 
             try
             {
-                // Obtain the file overlay if one exists..
+                // Obtain the file overlay using the highest raw section end (handles trailing BSS/unsorted sections)..
                 if (this.Sections.Count > 0)
                 {
-                    var lastSection = this.Sections.Last();
-                    var fileSize = lastSection.SizeOfRawData + lastSection.PointerToRawData;
-                    if (fileSize < this.FileData.Length)
+                    ulong maxRawEnd = 0;
+                    foreach (var s in this.Sections)
                     {
-                        this.OverlayData = new byte[this.FileData.Length - fileSize];
-                        Array.Copy(this.FileData, fileSize, this.OverlayData, 0, this.FileData.Length - fileSize);
+                        if (s.SizeOfRawData == 0)
+                            continue;
+                        var end = (ulong)s.PointerToRawData + s.SizeOfRawData;
+                        if (end > maxRawEnd)
+                            maxRawEnd = end;
+                    }
+
+                    if (maxRawEnd > 0 && maxRawEnd < (ulong)this.FileData.Length)
+                    {
+                        var overlayLen = this.FileData.Length - (int)maxRawEnd;
+                        this.OverlayData = new byte[overlayLen];
+                        Array.Copy(this.FileData, (int)maxRawEnd, this.OverlayData, 0, overlayLen);
                     }
                 }
             }
@@ -151,22 +176,24 @@ namespace Steamless.API.PE64
                 // Get the file offset to the Tls data..
                 var tls = this.NtHeaders.OptionalHeader.TLSTable;
                 var addr = this.GetFileOffsetFromRva(tls.VirtualAddress);
-                if (addr >= (ulong)this.FileData.Length)
+                if (addr >= (ulong)this.FileData.Length || addr > int.MaxValue)
                     return true;
 
                 // Read the Tls directory..
                 this.TlsDirectory = Pe64Helpers.GetStructure<NativeApi64.ImageTlsDirectory64>(this.FileData, (int)addr);
 
-                if (this.TlsDirectory.AddressOfCallBacks == 0)
+                if (this.TlsDirectory.AddressOfCallBacks == 0 || this.TlsDirectory.AddressOfCallBacks < this.NtHeaders.OptionalHeader.ImageBase)
                     return true;
 
                 // Read the Tls callbacks..
                 addr = this.GetRvaFromVa(this.TlsDirectory.AddressOfCallBacks);
                 addr = this.GetFileOffsetFromRva(addr);
+                if (addr >= (ulong)this.FileData.Length || addr > int.MaxValue)
+                    return true;
 
                 // Loop until we hit a null pointer or reach end of file data..
                 var count = 0;
-                while (addr + (ulong)(count * 8) + 8 <= (ulong)this.FileData.Length)
+                while (addr + ((ulong)count * 8UL) + 8UL <= (ulong)this.FileData.Length)
                 {
                     var callback = BitConverter.ToUInt64(this.FileData, (int)addr + (count * 8));
                     if (callback == 0)

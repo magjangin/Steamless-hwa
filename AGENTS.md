@@ -2,7 +2,7 @@
 
 ## 1. 프로젝트 개요
 - **원본 프로젝트**: atom0s의 Steamless (v3.1.0.5 기반)
-- **유지보수 포크**: `Steamless-hwa` (`https://github.com/magjangin/Steamless-hwa.git`, `main` 브랜치)
+- **유지보수 포크**: `Steamless-hwa` (`https://github.com/magjangin/Steamless-hwa.git`, `main` 브랜치, 현재 버전 `v3.1.1.0`)
 - **목적**: PE32/PE64 실행 파일에서 SteamStub DRM(1.x, 2.x, 3.x / x86·x64)을 정적 언팩하여 역공학 및 오프라인 게임 보존/모딩을 지원.
 
 ## 2. 기술 스택 및 빌드 환경
@@ -12,8 +12,9 @@
 - **빌드 플랫폼**: `x86` 호스트 (`Steamless`, `Steamless.API`, `Steamless.CLI`, 모든 언패커 플러그인; `Steamless.Unpacker.Variant*.x64`는 64비트 PE 파일을 정적 파싱하므로 x86 호스트에서 정상 로드됨)
 - **빠른 빌드 & 테스트 & 배포 번들 생성**:
   ```powershell
-  .\build.ps1 -Configuration Release -Test          # 증분 빌드 + build\Release\ 스테이징 + 테스트
-  .\build.ps1 -Configuration Release -Clean -Test   # 전체 bin/obj 청소 후 클린 빌드 + 테스트
+  .\build.ps1 -Configuration Release -Test                 # 증분 빌드 + build\Release\ 스테이징 + 테스트 (14개)
+  .\build.ps1 -Configuration Release -Clean -Test          # 전체 bin/obj 청소 후 클린 빌드 + 테스트
+  .\build.ps1 -Configuration Release -Clean -Test -Package # 클린 빌드 + 테스트 + build\Steamless-hwa-v<ver>.zip 생성
   ```
 - **MSBuild 직접 빌드**:
   ```powershell
@@ -33,12 +34,18 @@
 ## 4. 주요 설계 의도 및 수정 이력 (Rationale & Fixes)
 - **플러그인 API 격리**: 모든 언패커 `.csproj`의 `Steamless.API` 참조에 `<Private>False</Private>`를 적용하여 `Plugins\` 폴더에 `Steamless.API.dll`이 중복 복사되지 않도록 유지.
 - **성능 병목 개선**:
-  - `Pe32Helpers.FindPattern` / `Pe64Helpers.FindPattern`: 매 바이트 LINQ 할당 제거 및 첫 고정 바이트 우선 스캔으로 최적화.
+  - `PeCommon.FindPattern` (`Pe32Helpers`/`Pe64Helpers`): `Array.IndexOf` + 2-anchor(첫/마지막 고정 바이트) 기반 스캔으로 대용량 PE 스캔 가속.
   - `SteamStubHelpers.SteamXor` / `SteamDrmpDecryptPass1`: 루프 내 `BitConverter.GetBytes` 및 `new uint[2]` 힙 할당 제거(인플레이스 바이트 기록).
   - `AesHelper.Decrypt`: `bytesRead` 무시 버그 수정 및 `MemoryStream.CopyTo` 기반 단일 복호화로 개선.
   - `GridViewColumnWidthFromItemsBehavior`: `Add` 시 증분 측정($O(1)$), `Typeface` 캐싱, `VisualTreeHelper.GetDpi` 적용, `Unloaded` 핸들러 해제.
   - `MainWindowViewModel` / `Tasks`: `Thread.Sleep(1000)` 및 `200ms` 폴링 스레드 제거, `async/await` 순차 시작 파이프라인 및 `Dispatcher.BeginInvoke` 적용.
-- **언패커 버그 수정**:
+  - 언패커 6종 저장 루프 내 `Sections.IndexOf(section)` O(N) 제거 및 `AutomaticPlugin` `dynamic` 제거.
+- **언패커·파서 버그 수정 및 내성 강화 (v3.1.1.0)**:
+  - `Pe32File` / `Pe64File`: 마지막 섹션이 BSS(`SizeOfRawData == 0`)일 때 오버레이 오인 복사 버그 수정(`max(PointerToRawData + SizeOfRawData)`), `OverlayData = null` 재초기화, 섹션 헤더 테이블 경계 검증, TLS 콜백 언더플로우 방어, `GetAlignment` 오버플로우 방어.
+  - `PeCommon.GetStructureBytes`: 비초기화 메모리에 `fDeleteOld: true` 전달하던 위험을 `false`로 수정.
+  - `AutomaticPlugin`: `FirstOrDefault()` 조기 중단 버그 수정(실패 시 후속 호환 플러그인 순차 시도 + 예외 격리).
+  - `Variant30.x86/x64`, `Variant31.x86/x64`: `Step5` `AesHelper` `using` 적용으로 비관리 리소스 누수 해결, 전 언패커 7종 경계 검증 강화.
+  - `PluginLoader` / `App` / `Steamless.CLI`: 미발견 어셈블리 `null` 영구 캐싱 방지, `ReflectionTypeLoadException` 부분 복구, CLI `--version` 옵션 및 플러그인 예외 격리 추가.
   - `Variant30.x86`: TLS 콜백 fallback 후 시그니처 검증 반전(`== 0xC0DEC0DE` -> `!= 0xC0DEC0DE`) 수정.
   - `Variant31.x64`: `CanProcessFile` 오프셋 보정(`offset >= 0`) 및 `Step4` 코드 섹션 유효성 검증 추가.
   - `Variant21.x86`: `NoEncryption` 분기 `encryptedSize` 누락 수정 및 `DisassembleFile` 비관리 메모리 할당 크기(전체 EXE -> 4096B) 축소.

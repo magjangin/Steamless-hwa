@@ -8,7 +8,8 @@ param(
     [string]$Configuration = 'Release',
     [switch]$Rebuild,
     [switch]$Clean,
-    [switch]$Test
+    [switch]$Test,
+    [switch]$Package
 )
 
 $ErrorActionPreference = 'Stop'
@@ -61,6 +62,13 @@ if (Test-Path $rawPlugins) {
         Copy-Item -Destination $distPlugins -Force
 }
 
+foreach ($doc in @('LICENSE', 'README.md', 'CHANGELOG.md')) {
+    $docSrc = Join-Path $root $doc
+    if (Test-Path $docSrc) {
+        Copy-Item $docSrc -Destination $distDir -Force
+    }
+}
+
 Write-Host "Clean runnable bundle staged at: $distDir" -ForegroundColor Green
 
 if ($Test) {
@@ -69,4 +77,17 @@ if ($Test) {
     if ($LASTEXITCODE -ne 0) {
         exit $LASTEXITCODE
     }
+}
+
+if ($Package) {
+    $asmInfo = Get-Content (Join-Path $root 'Steamless\Properties\AssemblyInfo.cs') -Raw
+    $verMatch = [regex]::Match($asmInfo, 'AssemblyVersion\("([^"]+)"\)')
+    $version = if ($verMatch.Success) { $verMatch.Groups[1].Value } else { '0.0.0.0' }
+    $zipPath = Join-Path $root "build\Steamless-hwa-v$version.zip"
+    if (Test-Path $zipPath) {
+        Remove-Item $zipPath -Force
+    }
+    Compress-Archive -Path (Join-Path $distDir '*') -DestinationPath $zipPath -CompressionLevel Optimal
+    $hash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash
+    Write-Host "Release archive created: $zipPath (SHA256: $hash)" -ForegroundColor Green
 }

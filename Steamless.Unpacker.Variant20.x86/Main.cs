@@ -175,6 +175,8 @@ namespace Steamless.Unpacker.Variant20.x86
         {
             // Obtain the file entry offset..
             var fileOffset = this.File.GetFileOffsetFromRva(this.File.NtHeaders.OptionalHeader.AddressOfEntryPoint);
+            if (fileOffset < 4 || fileOffset > (uint)this.File.FileData.Length)
+                return false;
 
             // Validate the DRM header..
             if (BitConverter.ToUInt32(this.File.FileData, (int)fileOffset - 4) != 0xC0DEC0DE)
@@ -185,8 +187,12 @@ namespace Steamless.Unpacker.Variant20.x86
                 return false;
 
             // Obtain the DRM header data..
+            var headerFileOffset = this.File.GetFileOffsetFromRva(structOffset);
+            if (structSize == 0 || headerFileOffset > (uint)this.File.FileData.Length || structSize > (uint)this.File.FileData.Length - headerFileOffset)
+                return false;
+
             var headerData = new byte[structSize];
-            Array.Copy(this.File.FileData, this.File.GetFileOffsetFromRva(structOffset), headerData, 0, structSize);
+            Array.Copy(this.File.FileData, headerFileOffset, headerData, 0, structSize);
 
             // Xor decode the header data..
             this.XorKey = SteamStubHelpers.SteamXor(ref headerData, (uint)headerData.Length, 0);
@@ -380,8 +386,7 @@ namespace Steamless.Unpacker.Variant20.x86
                     fStream.Position = section.PointerToRawData;
 
                     // Write the sections raw data..
-                    var sectionIndex = this.File.Sections.IndexOf(section);
-                    if (sectionIndex == this.CodeSectionIndex)
+                    if (x == this.CodeSectionIndex)
                         fStream.WriteBytes(this.CodeSectionData ?? sectionData);
                     else
                         fStream.WriteBytes(sectionData);

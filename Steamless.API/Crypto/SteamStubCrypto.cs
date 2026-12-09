@@ -78,6 +78,9 @@ namespace Steamless.API.Crypto
         /// <param name="n">The number of Feistel rounds (default 32).</param>
         public static void SteamDrmpDecryptPass2(ref uint[] res, uint[] keys, uint v1, uint v2, uint n = 32)
         {
+            if (res == null || res.Length < 2 || keys == null || keys.Length < 4)
+                return;
+
             const uint delta = 0x9E3779B9;
             const uint mask = 0xFFFFFFFF;
             var sum = (delta * n) & mask;
