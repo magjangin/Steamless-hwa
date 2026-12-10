@@ -75,6 +75,8 @@ namespace Steamless.CLI
             Console.WriteLine("    --realign        - Realigns the unpacked file sections.");
             Console.WriteLine("    --recalcchecksum - Recalculates the unpacked file checksum.");
             Console.WriteLine("    --exp            - Use experimental features.");
+            Console.WriteLine("    --check          - Checks if the file has SteamStub DRM without unpacking (exit 0=detected, 2=none).");
+            Console.WriteLine("    --inplace        - Backs up the original file (.orig) and replaces it with the unpacked file.");
             Console.WriteLine("    --file <path>    - Specifies the input file path.");
             Console.WriteLine("    -v, --version    - Displays the Steamless CLI version.");
             Console.WriteLine("    -h, --help       - Displays this help message.");
@@ -154,12 +156,14 @@ namespace Steamless.CLI
         /// Runs the Steamless command line operations.
         /// </summary>
         /// <param name="args">Command line arguments.</param>
-        /// <returns>Exit code (0 on success, 1 on failure).</returns>
+        /// <returns>Exit code (0 on success/detected, 1 on failure, 2 when no SteamStub DRM is detected in --check/--inplace).</returns>
         static int Run(string[] args)
         {
             var logService = new LoggingService();
             var opts = new SteamlessOptions();
             var file = string.Empty;
+            var checkOnly = false;
+            var inplace = false;
 
             // Prepare the logging service..
             logService.AddLogMessage += (sender, e) =>
@@ -212,6 +216,12 @@ namespace Steamless.CLI
                         break;
                     case "--exp":
                         opts.UseExperimentalFeatures = true;
+                        break;
+                    case "--check":
+                        checkOnly = true;
+                        break;
+                    case "--inplace":
+                        inplace = true;
                         break;
                     case "--version":
                     case "-v":
@@ -267,7 +277,8 @@ namespace Steamless.CLI
                 return 1;
             }
 
-            // Loop through the plugins and try to unpack the file..
+            // Loop through the plugins and try to check or unpack the file..
+            var anyDetected = false;
             foreach (var p in plugins)
             {
                 try
@@ -275,19 +286,60 @@ namespace Steamless.CLI
                     // Check if the plugin can process the file..
                     if (p.CanProcessFile(file))
                     {
+                        anyDetected = true;
+                        if (checkOnly)
+                        {
+                            logService.OnAddLogMessage(null, new LogMessageEventArgs($"Detected SteamStub DRM ({p.Name}).", LogMessageType.Success));
+                            return 0;
+                        }
+
                         var ret = p.ProcessFile(file, opts);
 
                         logService.OnAddLogMessage(null, !ret
                             ? new LogMessageEventArgs($"Failed to unpack file with {p.Name}.", LogMessageType.Error)
                             : new LogMessageEventArgs("Successfully unpacked file!", LogMessageType.Success));
 
-                        if (ret) return 0;
+                        if (ret)
+                        {
+                            if (inplace)
+                            {
+                                var unpackedPath = file + ".unpacked.exe";
+                                if (!File.Exists(unpackedPath))
+                                {
+                                    logService.OnAddLogMessage(null, new LogMessageEventArgs($"Expected unpacked file not found for --inplace: {unpackedPath}", LogMessageType.Error));
+                                    return 1;
+                                }
+
+                                var origPath = file + ".orig";
+                                if (!File.Exists(origPath))
+                                {
+                                    File.Move(file, origPath);
+                                }
+                                else
+                                {
+                                    var prevBackup = file + ".prev.bak";
+                                    if (File.Exists(prevBackup))
+                                        File.Delete(prevBackup);
+                                    File.Move(file, prevBackup);
+                                }
+
+                                File.Move(unpackedPath, file);
+                                logService.OnAddLogMessage(null, new LogMessageEventArgs($"Replaced original file in-place: {file}", LogMessageType.Success));
+                            }
+                            return 0;
+                        }
                     }
                 }
                 catch (Exception ex)
                 {
                     logService.OnAddLogMessage(null, new LogMessageEventArgs($"Plugin '{p.Name}' threw an unhandled exception: {ex.Message}", LogMessageType.Error));
                 }
+            }
+
+            if (!anyDetected && (checkOnly || inplace))
+            {
+                logService.OnAddLogMessage(null, new LogMessageEventArgs("No SteamStub DRM detected.", LogMessageType.Warning));
+                return 2;
             }
 
             logService.OnAddLogMessage(null, new LogMessageEventArgs("All unpackers failed to unpack file.", LogMessageType.Error));
