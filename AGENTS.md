@@ -46,6 +46,7 @@
   - `AutomaticPlugin`: `FirstOrDefault()` 조기 중단 버그 수정(실패 시 후속 호환 플러그인 순차 시도 + 예외 격리).
   - `Variant30.x86/x64`, `Variant31.x86/x64`: `Step5` `AesHelper` `using` 적용으로 비관리 리소스 누수 해결, 전 언패커 7종 경계 검증 강화.
   - `PluginLoader` / `App` / `Steamless.CLI`: 미발견 어셈블리 `null` 영구 캐싱 방지, `ReflectionTypeLoadException` 부분 복구, CLI `--version` 옵션 및 플러그인 예외 격리 추가.
+  - `Steamless.CLI` 업데이트 내성 및 배치 자동화 강화: `--check`(SteamStub 감지 여부 exit code `0`/`2` 판별) 및 `--inplace`(`.orig` 원본 영구 보존 + 업데이트 재패킹 시 `.prev.bak` 백업 후 멱등 교체) 추가.
   - `Variant30.x86`: TLS 콜백 fallback 후 시그니처 검증 반전(`== 0xC0DEC0DE` -> `!= 0xC0DEC0DE`) 수정.
   - `Variant31.x64`: `CanProcessFile` 오프셋 보정(`offset >= 0`) 및 `Step4` 코드 섹션 유효성 검증 추가.
   - `Variant21.x86`: `NoEncryption` 분기 `encryptedSize` 누락 수정 및 `DisassembleFile` 비관리 메모리 할당 크기(전체 EXE -> 4096B) 축소.
