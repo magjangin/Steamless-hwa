@@ -76,7 +76,8 @@ namespace Steamless.CLI
             Console.WriteLine("    --recalcchecksum - Recalculates the unpacked file checksum.");
             Console.WriteLine("    --exp            - Use experimental features.");
             Console.WriteLine("    --check          - Checks if the file has SteamStub DRM without unpacking (exit 0=detected, 2=none).");
-            Console.WriteLine("    --inplace        - Backs up the original file (.orig) and replaces it with the unpacked file.");
+            Console.WriteLine("    --inplace        - Atomically backs up the original file (.orig) and replaces it with the unpacked file.");
+            Console.WriteLine("    --restore        - Restores the target file from its .orig backup (preserving .orig).");
             Console.WriteLine("    --file <path>    - Specifies the input file path.");
             Console.WriteLine("    -v, --version    - Displays the Steamless CLI version.");
             Console.WriteLine("    -h, --help       - Displays this help message.");
@@ -153,6 +154,99 @@ namespace Steamless.CLI
         }
 
         /// <summary>
+        /// Safely replaces <paramref name="targetFile"/> with <paramref name="unpackedFile"/> while preserving
+        /// the initial original in <c>.orig</c> (or rotating subsequent updates into <c>.prev.bak</c>).
+        /// Rolls back automatically if the replacement step fails.
+        /// </summary>
+        private static bool ReplaceInPlaceSafe(string targetFile, string unpackedFile, LoggingService logService)
+        {
+            if (!File.Exists(unpackedFile))
+            {
+                logService.OnAddLogMessage(null, new LogMessageEventArgs($"Expected unpacked file not found for --inplace: {unpackedFile}", LogMessageType.Error));
+                return false;
+            }
+
+            var origPath = targetFile + ".orig";
+            try
+            {
+                if (!File.Exists(origPath))
+                {
+                    File.Move(targetFile, origPath);
+                    try
+                    {
+                        File.Move(unpackedFile, targetFile);
+                    }
+                    catch
+                    {
+                        // Roll back original file if moving the unpacked binary fails..
+                        try
+                        {
+                            if (!File.Exists(targetFile) && File.Exists(origPath))
+                                File.Move(origPath, targetFile);
+                        }
+                        catch
+                        {
+                        }
+                        throw;
+                    }
+                }
+                else
+                {
+                    var prevBackup = targetFile + ".prev.bak";
+                    File.Replace(unpackedFile, targetFile, prevBackup, ignoreMetadataErrors: true);
+                }
+
+                logService.OnAddLogMessage(null, new LogMessageEventArgs($"Replaced original file in-place: {targetFile}", LogMessageType.Success));
+                return true;
+            }
+            catch (Exception ex)
+            {
+                logService.OnAddLogMessage(null, new LogMessageEventArgs($"Failed to replace file in-place (original preserved): {ex.Message}", LogMessageType.Error));
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Restores <paramref name="targetFile"/> from its <c>.orig</c> backup atomically while keeping <c>.orig</c>.
+        /// </summary>
+        private static bool RestoreFromOrigSafe(string targetFile, LoggingService logService)
+        {
+            var origPath = targetFile + ".orig";
+            if (!File.Exists(origPath))
+            {
+                logService.OnAddLogMessage(null, new LogMessageEventArgs($"Original backup not found: {origPath}", LogMessageType.Error));
+                return false;
+            }
+
+            var tempRestore = targetFile + ".restore.tmp";
+            try
+            {
+                File.Copy(origPath, tempRestore, overwrite: true);
+                if (File.Exists(targetFile))
+                    File.Replace(tempRestore, targetFile, null, ignoreMetadataErrors: true);
+                else
+                    File.Move(tempRestore, targetFile);
+
+                logService.OnAddLogMessage(null, new LogMessageEventArgs($"Restored original file from backup: {origPath} -> {targetFile}", LogMessageType.Success));
+                return true;
+            }
+            catch (Exception ex)
+            {
+                try
+                {
+                    if (File.Exists(tempRestore))
+                        File.Delete(tempRestore);
+                }
+                catch
+                {
+                }
+
+                logService.OnAddLogMessage(null, new LogMessageEventArgs($"Failed to restore original file: {ex.Message}", LogMessageType.Error));
+                return false;
+            }
+        }
+
+        /// <summary>
         /// Runs the Steamless command line operations.
         /// </summary>
         /// <param name="args">Command line arguments.</param>
@@ -164,6 +258,7 @@ namespace Steamless.CLI
             var file = string.Empty;
             var checkOnly = false;
             var inplace = false;
+            var restore = false;
 
             // Prepare the logging service..
             logService.AddLogMessage += (sender, e) =>
@@ -223,6 +318,9 @@ namespace Steamless.CLI
                     case "--inplace":
                         inplace = true;
                         break;
+                    case "--restore":
+                        restore = true;
+                        break;
                     case "--version":
                     case "-v":
                         Console.WriteLine($"Steamless.CLI {Assembly.GetExecutingAssembly().GetName().Version}");
@@ -259,6 +357,18 @@ namespace Steamless.CLI
                 return 1;
             }
 
+            // Ensure mutually exclusive workflow modes are not combined..
+            var modeCount = (checkOnly ? 1 : 0) + (inplace ? 1 : 0) + (restore ? 1 : 0);
+            if (modeCount > 1)
+            {
+                logService.OnAddLogMessage(null, new LogMessageEventArgs("Options --check, --inplace, and --restore are mutually exclusive.", LogMessageType.Error));
+                return 1;
+            }
+
+            // Handle --restore immediately without requiring plugins or existing target file..
+            if (restore)
+                return RestoreFromOrigSafe(file, logService) ? 0 : 1;
+
             // Ensure the input file exists..
             if (!File.Exists(file))
             {
@@ -279,6 +389,7 @@ namespace Steamless.CLI
 
             // Loop through the plugins and try to check or unpack the file..
             var anyDetected = false;
+            var unpacked = false;
             foreach (var p in plugins)
             {
                 try
@@ -301,32 +412,8 @@ namespace Steamless.CLI
 
                         if (ret)
                         {
-                            if (inplace)
-                            {
-                                var unpackedPath = file + ".unpacked.exe";
-                                if (!File.Exists(unpackedPath))
-                                {
-                                    logService.OnAddLogMessage(null, new LogMessageEventArgs($"Expected unpacked file not found for --inplace: {unpackedPath}", LogMessageType.Error));
-                                    return 1;
-                                }
-
-                                var origPath = file + ".orig";
-                                if (!File.Exists(origPath))
-                                {
-                                    File.Move(file, origPath);
-                                }
-                                else
-                                {
-                                    var prevBackup = file + ".prev.bak";
-                                    if (File.Exists(prevBackup))
-                                        File.Delete(prevBackup);
-                                    File.Move(file, prevBackup);
-                                }
-
-                                File.Move(unpackedPath, file);
-                                logService.OnAddLogMessage(null, new LogMessageEventArgs($"Replaced original file in-place: {file}", LogMessageType.Success));
-                            }
-                            return 0;
+                            unpacked = true;
+                            break;
                         }
                     }
                 }
@@ -334,6 +421,14 @@ namespace Steamless.CLI
                 {
                     logService.OnAddLogMessage(null, new LogMessageEventArgs($"Plugin '{p.Name}' threw an unhandled exception: {ex.Message}", LogMessageType.Error));
                 }
+            }
+
+            if (unpacked)
+            {
+                if (inplace)
+                    return ReplaceInPlaceSafe(file, file + ".unpacked.exe", logService) ? 0 : 1;
+
+                return 0;
             }
 
             if (!anyDetected && (checkOnly || inplace))

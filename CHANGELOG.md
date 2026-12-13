@@ -2,6 +2,15 @@
 
 `Steamless-hwa`의 주요 변경 이력을 기록합니다. (기반: atom0s/Steamless v3.1.0.5)
 
+## [Unreleased]
+
+### 업데이트 내성 강화 (Update Resilience)
+- **SteamStub 3.0/3.1 패턴 독립 헤더 시그니처 폴백** (`Variant31.x64`, `Variant31.x86`, `Variant30.x64`, `Variant30.x86`): 스텁 리컴파일·컴파일러 업데이트로 `.bind` 어셈블리 패턴이 바뀌더라도 EP 및 모든 TLS 콜백 직전의 XOR 헤더 시그니처(`0xC0DEC0DF` / `0xC0DEC0DE`)를 직접 검증해 감지·언팩하도록 폴백 추가 (`Variant31.x64` 스캔 범위 `0x3000` -> `0x10000` 확대).
+- **다중 TLS 콜백 순회 및 TLS 복구 버그 수정** (`Variant30/31 x86·x64`): 첫 번째 콜백(`[0]`)만 검사하던 제한을 전수 순회로 개선하고, `Variant30.x64` `RebuildTlsCallbackInformation`의 섹션 조회 RVA/파일 오프셋 혼동 및 콜백 인덱스 오프셋 버그 수정, `Step5` 코드 섹션 복사 경계 검증 추가.
+- **PE 리빌드 `SizeOfImage` 및 Authenticode 서명 정리** (`Pe32File`, `Pe64File`): `RebuildSections`에서 `VirtualSize == 0` 또는 비정렬 섹션에 대응하도록 전 섹션 최대 가상 끝(`max(VirtualAddress + max(VirtualSize, SizeOfRawData))`)으로 `SizeOfImage`를 계산하고, 언팩으로 무효화된 `CertificateTable`을 초기화(`StripInvalidCertificateTable`: 게임 오버레이는 보존하고 말미 서명 바이트만 트리밍). `Pe64File.GetAlignment` 64비트 오버플로우 방어 추가.
+- **CLI 원자적 교체·롤백 및 `--restore` 추가** (`Steamless.CLI`): `--inplace` 파일 교체를 플러그인 루프 밖으로 분리하고 최초 교체 실패 시 원본 자동 롤백 및 재업데이트 시 `File.Replace` 기반 원자적 교체 적용, `--restore` 옵션 및 상호 배타적 모드 검증 추가.
+- **단위 테스트 확장** (`Steamless.Tests`): 14개 → 17개(`SizeOfImage`+Authenticode 정리, SteamStub 3.1 x64 시그니처 폴백 및 다중 TLS 탐지, CLI `--check`/`--restore` 실동작 테스트 추가).
+
 ## [3.1.1.0] - 2026-12-09
 
 ### 버그 수정 (Fixes)

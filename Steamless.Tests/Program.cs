@@ -16,6 +16,7 @@ namespace Steamless.Tests
     using Steamless.API.Services;
     using System;
     using System.Collections.Generic;
+    using System.Diagnostics;
     using System.IO;
     using System.Linq;
     using System.Runtime.InteropServices;
@@ -43,6 +44,9 @@ namespace Steamless.Tests
             RunTest(nameof(TestPeParseOverlayWithTrailingBssAndReuse), TestPeParseOverlayWithTrailingBssAndReuse);
             RunTest(nameof(TestPeParseRejectsCorruptSectionTable), TestPeParseRejectsCorruptSectionTable);
             RunTest(nameof(TestCryptoAndAlignmentDefensiveGuards), TestCryptoAndAlignmentDefensiveGuards);
+            RunTest(nameof(TestRebuildSectionsSizeOfImageAndStripCertificate), TestRebuildSectionsSizeOfImageAndStripCertificate);
+            RunTest(nameof(TestVariant31X64SignatureFallbackAndMultiTls), TestVariant31X64SignatureFallbackAndMultiTls);
+            RunTest(nameof(TestCliUpdateResilienceOptions), TestCliUpdateResilienceOptions);
 
             Console.WriteLine($"\nSummary: {s_Passed} passed, {s_Failed} failed.");
             return s_Failed == 0 ? 0 : 1;
@@ -402,6 +406,301 @@ namespace Steamless.Tests
 
             var pe32 = new Pe32File();
             Assert(pe32.GetAlignment(uint.MaxValue, 0x1000) == uint.MaxValue, "GetAlignment must not overflow uint.MaxValue.");
+
+            var pe64 = new Pe64File();
+            Assert(pe64.GetAlignment(ulong.MaxValue, 0x1000) == ulong.MaxValue, "Pe64File.GetAlignment must not overflow ulong.MaxValue.");
+        }
+
+        private static byte[] EncodeSteamXorBlock(uint key, uint[] plainDwords)
+        {
+            var buf = new byte[plainDwords.Length * 4];
+            var curKey = key;
+            for (var i = 0; i < plainDwords.Length; i++)
+            {
+                var cipher = plainDwords[i] ^ curKey;
+                Buffer.BlockCopy(BitConverter.GetBytes(cipher), 0, buf, i * 4, 4);
+                curKey = cipher;
+            }
+            return buf;
+        }
+
+        private static void TestRebuildSectionsSizeOfImageAndStripCertificate()
+        {
+            var tmp = Path.GetTempFileName();
+            try
+            {
+                var gameOverlay = Encoding.ASCII.GetBytes("GAME_OVERLAY_DATA");
+                var fakeCert = Encoding.ASCII.GetBytes("FAKE_CERT_BYTES_");
+                var rawEnd = 0x600u;
+                var certOffset = rawEnd + (uint)gameOverlay.Length;
+
+                var dos = new NativeApi64.ImageDosHeader64 { e_magic = 0x5A4D, e_lfanew = 0x40 };
+                var nt = new NativeApi64.ImageNtHeaders64
+                {
+                    Signature = 0x00004550,
+                    FileHeader = new NativeApi64.ImageFileHeader64
+                    {
+                        Machine = (ushort)NativeApi64.MachineType.X64,
+                        NumberOfSections = 2,
+                        SizeOfOptionalHeader = (ushort)Marshal.SizeOf(typeof(NativeApi64.ImageOptionalHeader64))
+                    },
+                    OptionalHeader = new NativeApi64.ImageOptionalHeader64
+                    {
+                        Magic = (NativeApi64.MagicType)0x20B,
+                        SectionAlignment = 0x1000,
+                        FileAlignment = 0x200,
+                        ImageBase = 0x140000000UL,
+                        CertificateTable = new NativeApi64.ImageDataDirectory64
+                        {
+                            VirtualAddress = certOffset,
+                            Size = (uint)fakeCert.Length
+                        }
+                    }
+                };
+                var textSec = new NativeApi64.ImageSectionHeader64
+                {
+                    Name = ".text\0\0\0".ToCharArray(),
+                    VirtualSize = 0x200,
+                    VirtualAddress = 0x1000,
+                    SizeOfRawData = 0x200,
+                    PointerToRawData = 0x200
+                };
+                // Trailing section with VirtualSize = 0 but SizeOfRawData = 0x200
+                var dataSec = new NativeApi64.ImageSectionHeader64
+                {
+                    Name = ".rdata\0\0".ToCharArray(),
+                    VirtualSize = 0,
+                    VirtualAddress = 0x2000,
+                    SizeOfRawData = 0x200,
+                    PointerToRawData = 0x400
+                };
+
+                var buf = new byte[rawEnd + gameOverlay.Length + fakeCert.Length];
+                var dosBytes = Pe64Helpers.GetStructureBytes(dos);
+                var ntBytes = Pe64Helpers.GetStructureBytes(nt);
+                var s1Bytes = Pe64Helpers.GetStructureBytes(textSec);
+                var s2Bytes = Pe64Helpers.GetStructureBytes(dataSec);
+                Buffer.BlockCopy(dosBytes, 0, buf, 0, dosBytes.Length);
+                Buffer.BlockCopy(ntBytes, 0, buf, 0x40, ntBytes.Length);
+                var secOff = 0x40 + ntBytes.Length;
+                Buffer.BlockCopy(s1Bytes, 0, buf, secOff, s1Bytes.Length);
+                Buffer.BlockCopy(s2Bytes, 0, buf, secOff + s1Bytes.Length, s2Bytes.Length);
+                Buffer.BlockCopy(gameOverlay, 0, buf, (int)rawEnd, gameOverlay.Length);
+                Buffer.BlockCopy(fakeCert, 0, buf, (int)certOffset, fakeCert.Length);
+                File.WriteAllBytes(tmp, buf);
+
+                var pe = new Pe64File(tmp);
+                Assert(pe.Parse(), "Synthetic PE64 with CertificateTable and overlay should parse.");
+                pe.RebuildSections(realign: false);
+
+                Assert(pe.NtHeaders.OptionalHeader.SizeOfImage == 0x3000,
+                    $"Expected SizeOfImage 0x3000 when trailing section has VirtualSize=0 and SizeOfRawData=0x200, got 0x{pe.NtHeaders.OptionalHeader.SizeOfImage:X}.");
+                Assert(pe.NtHeaders.OptionalHeader.CertificateTable.VirtualAddress == 0 && pe.NtHeaders.OptionalHeader.CertificateTable.Size == 0,
+                    "CertificateTable must be cleared after RebuildSections.");
+                Assert(pe.OverlayData != null && pe.OverlayData.SequenceEqual(gameOverlay),
+                    "Game overlay must be preserved while trailing Authenticode certificate bytes are stripped.");
+            }
+            finally
+            {
+                if (File.Exists(tmp)) File.Delete(tmp);
+            }
+        }
+
+        private static string FindBuiltPluginsDirectory()
+        {
+            var baseDir = AppDomain.CurrentDomain.BaseDirectory;
+            var candidate = Path.GetFullPath(Path.Combine(baseDir, @"..\..\..\..\Steamless\bin\x86\Release\Plugins"));
+            if (!Directory.Exists(candidate))
+                candidate = Path.GetFullPath(Path.Combine(baseDir, @"..\..\..\..\Steamless\bin\x86\Debug\Plugins"));
+            return Directory.Exists(candidate) ? candidate : null;
+        }
+
+        private static void TestVariant31X64SignatureFallbackAndMultiTls()
+        {
+            var pluginsDir = FindBuiltPluginsDirectory();
+            if (pluginsDir == null)
+                return;
+
+            var logService = new LoggingService();
+            var plugins = PluginLoader.LoadPlugins(logService, pluginsDir);
+            var var31x64 = plugins.FirstOrDefault(p => p.Name.IndexOf("3.1", StringComparison.OrdinalIgnoreCase) >= 0 && p.Name.IndexOf("x64", StringComparison.OrdinalIgnoreCase) >= 0);
+            Assert(var31x64 != null, "Expected SteamStub Variant 3.1 x64 plugin to be loaded.");
+
+            var tmpEp = Path.GetTempFileName();
+            var tmpTls = Path.GetTempFileName();
+            try
+            {
+                // Build XOR-encoded 0xF0 header with Signature = 0xC0DEC0DF at offset 4 (dword[0] = key, dword[1] = 0xC0DEC0DF ^ key)
+                const uint xorKey = 0x13572468u;
+                var plainDwords = new uint[0xF0 / 4];
+                plainDwords[0] = xorKey;
+                plainDwords[1] = 0xC0DEC0DFu;
+                var encodedHeader = new byte[0xF0];
+                Buffer.BlockCopy(BitConverter.GetBytes(xorKey), 0, encodedHeader, 0, 4);
+                var restPlain = new uint[(0xF0 / 4) - 1];
+                restPlain[0] = 0xC0DEC0DFu;
+                var restEncoded = EncodeSteamXorBlock(xorKey, restPlain);
+                Buffer.BlockCopy(restEncoded, 0, encodedHeader, 4, restEncoded.Length);
+
+                // Case 1: EP fallback without any assembly stub patterns in .bind
+                var peEp = BuildSyntheticPe64WithBind(epRva: 0x2000 + 0x100, tlsCallbacksRva: 0, bindPayloadOffset: 0x10, headerBytes: encodedHeader, tlsCallbackVAs: null);
+                File.WriteAllBytes(tmpEp, peEp);
+                Assert(var31x64.CanProcessFile(tmpEp), "Variant 3.1 x64 must detect stub via XOR header signature fallback even if stub asm patterns change.");
+
+                // Case 2: Multi-TLS fallback where callback[0] is non-SteamStub and callback[1] carries the 0xC0DEC0DF header
+                const ulong imageBase = 0x140000000UL;
+                var peTls = BuildSyntheticPe64WithBind(
+                    epRva: 0x1000,
+                    tlsCallbacksRva: 0x1100,
+                    bindPayloadOffset: 0x10,
+                    headerBytes: encodedHeader,
+                    tlsCallbackVAs: new[] { imageBase + 0x1020, imageBase + 0x2000 + 0x100 });
+                File.WriteAllBytes(tmpTls, peTls);
+                Assert(var31x64.CanProcessFile(tmpTls), "Variant 3.1 x64 must detect stub on secondary TLS callback (TlsCallbacks[1]).");
+            }
+            finally
+            {
+                if (File.Exists(tmpEp)) File.Delete(tmpEp);
+                if (File.Exists(tmpTls)) File.Delete(tmpTls);
+            }
+        }
+
+        private static byte[] BuildSyntheticPe64WithBind(uint epRva, uint tlsCallbacksRva, int bindPayloadOffset, byte[] headerBytes, ulong[] tlsCallbackVAs)
+        {
+            const ulong imageBase = 0x140000000UL;
+            var dos = new NativeApi64.ImageDosHeader64 { e_magic = 0x5A4D, e_lfanew = 0x40 };
+            var nt = new NativeApi64.ImageNtHeaders64
+            {
+                Signature = 0x00004550,
+                FileHeader = new NativeApi64.ImageFileHeader64
+                {
+                    Machine = (ushort)NativeApi64.MachineType.X64,
+                    NumberOfSections = 2,
+                    SizeOfOptionalHeader = (ushort)Marshal.SizeOf(typeof(NativeApi64.ImageOptionalHeader64))
+                },
+                OptionalHeader = new NativeApi64.ImageOptionalHeader64
+                {
+                    Magic = (NativeApi64.MagicType)0x20B,
+                    AddressOfEntryPoint = epRva,
+                    SectionAlignment = 0x1000,
+                    FileAlignment = 0x200,
+                    ImageBase = imageBase,
+                    TLSTable = tlsCallbacksRva != 0
+                        ? new NativeApi64.ImageDataDirectory64 { VirtualAddress = 0x1080, Size = 0x28 }
+                        : default(NativeApi64.ImageDataDirectory64)
+                }
+            };
+            var textSec = new NativeApi64.ImageSectionHeader64
+            {
+                Name = ".text\0\0\0".ToCharArray(),
+                VirtualSize = 0x200,
+                VirtualAddress = 0x1000,
+                SizeOfRawData = 0x200,
+                PointerToRawData = 0x200
+            };
+            var bindSec = new NativeApi64.ImageSectionHeader64
+            {
+                Name = ".bind\0\0\0".ToCharArray(),
+                VirtualSize = 0x400,
+                VirtualAddress = 0x2000,
+                SizeOfRawData = 0x400,
+                PointerToRawData = 0x400
+            };
+
+            var buf = new byte[0x800];
+            var dosBytes = Pe64Helpers.GetStructureBytes(dos);
+            var ntBytes = Pe64Helpers.GetStructureBytes(nt);
+            var s1Bytes = Pe64Helpers.GetStructureBytes(textSec);
+            var s2Bytes = Pe64Helpers.GetStructureBytes(bindSec);
+            Buffer.BlockCopy(dosBytes, 0, buf, 0, dosBytes.Length);
+            Buffer.BlockCopy(ntBytes, 0, buf, 0x40, ntBytes.Length);
+            var secOff = 0x40 + ntBytes.Length;
+            Buffer.BlockCopy(s1Bytes, 0, buf, secOff, s1Bytes.Length);
+            Buffer.BlockCopy(s2Bytes, 0, buf, secOff + s1Bytes.Length, s2Bytes.Length);
+
+            // Place XOR-encoded 0xF0 header right before RVA 0x2100 (file offset 0x400 + 0x100 - 0xF0 = 0x410)
+            Buffer.BlockCopy(headerBytes, 0, buf, 0x400 + bindPayloadOffset, headerBytes.Length);
+
+            if (tlsCallbacksRva != 0 && tlsCallbackVAs != null)
+            {
+                // Write TLS directory at RVA 0x1080 -> file offset 0x280
+                var tlsDir = new NativeApi64.ImageTlsDirectory64
+                {
+                    AddressOfCallBacks = imageBase + tlsCallbacksRva
+                };
+                var tlsDirBytes = Pe64Helpers.GetStructureBytes(tlsDir);
+                Buffer.BlockCopy(tlsDirBytes, 0, buf, 0x280, tlsDirBytes.Length);
+
+                // Write TLS callbacks array at RVA 0x1100 -> file offset 0x300
+                var cbOffset = 0x200 + (int)(tlsCallbacksRva - 0x1000);
+                for (var i = 0; i < tlsCallbackVAs.Length; i++)
+                {
+                    Buffer.BlockCopy(BitConverter.GetBytes(tlsCallbackVAs[i]), 0, buf, cbOffset + (i * 8), 8);
+                }
+            }
+
+            return buf;
+        }
+
+        private static void TestCliUpdateResilienceOptions()
+        {
+            var baseDir = AppDomain.CurrentDomain.BaseDirectory;
+            var cliPath = Path.GetFullPath(Path.Combine(baseDir, @"..\..\..\..\Steamless\bin\x86\Release\Steamless.CLI.exe"));
+            if (!File.Exists(cliPath))
+                cliPath = Path.GetFullPath(Path.Combine(baseDir, @"..\..\..\..\Steamless\bin\x86\Debug\Steamless.CLI.exe"));
+            if (!File.Exists(cliPath))
+                return;
+
+            var workDir = Path.Combine(Path.GetTempPath(), "SteamlessCliTest_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(workDir);
+            try
+            {
+                var dummyExe = Path.Combine(workDir, "game.exe");
+                var origPath = dummyExe + ".orig";
+                var originalContent = Encoding.ASCII.GetBytes("ORIGINAL_BINARY_CONTENT");
+                var modifiedContent = Encoding.ASCII.GetBytes("UNPACKED_BINARY_CONTENT");
+                File.WriteAllBytes(dummyExe, modifiedContent);
+                File.WriteAllBytes(origPath, originalContent);
+
+                // 1) --check on non-SteamStub file must return exit code 2
+                var checkCode = RunCli(cliPath, $"--quiet --check \"{dummyExe}\"");
+                Assert(checkCode == 2, $"Expected --check exit code 2 for non-SteamStub file, got {checkCode}.");
+
+                // 2) Mutually exclusive options (--check --inplace) must return exit code 1
+                var conflictCode = RunCli(cliPath, $"--quiet --check --inplace \"{dummyExe}\"");
+                Assert(conflictCode == 1, $"Expected exit code 1 for conflicting options, got {conflictCode}.");
+
+                // 3) --restore must atomically restore .orig into target while preserving .orig
+                var restoreCode = RunCli(cliPath, $"--quiet --restore \"{dummyExe}\"");
+                Assert(restoreCode == 0, $"Expected --restore exit code 0, got {restoreCode}.");
+                Assert(File.ReadAllBytes(dummyExe).SequenceEqual(originalContent), "Restored file content must match .orig.");
+                Assert(File.Exists(origPath), ".orig backup must be preserved after --restore.");
+            }
+            finally
+            {
+                if (Directory.Exists(workDir))
+                    Directory.Delete(workDir, recursive: true);
+            }
+        }
+
+        private static int RunCli(string cliPath, string arguments)
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = cliPath,
+                Arguments = arguments,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true
+            };
+            using (var proc = Process.Start(psi))
+            {
+                proc.StandardOutput.ReadToEnd();
+                proc.StandardError.ReadToEnd();
+                proc.WaitForExit(15000);
+                return proc.ExitCode;
+            }
         }
     }
 }

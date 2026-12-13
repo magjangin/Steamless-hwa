@@ -12,7 +12,7 @@
 - **빌드 플랫폼**: `x86` 호스트 (`Steamless`, `Steamless.API`, `Steamless.CLI`, 모든 언패커 플러그인; `Steamless.Unpacker.Variant*.x64`는 64비트 PE 파일을 정적 파싱하므로 x86 호스트에서 정상 로드됨)
 - **빠른 빌드 & 테스트 & 배포 번들 생성**:
   ```powershell
-  .\build.ps1 -Configuration Release -Test                 # 증분 빌드 + build\Release\ 스테이징 + 테스트 (14개)
+  .\build.ps1 -Configuration Release -Test                 # 증분 빌드 + build\Release\ 스테이징 + 테스트 (17개)
   .\build.ps1 -Configuration Release -Clean -Test          # 전체 bin/obj 청소 후 클린 빌드 + 테스트
   .\build.ps1 -Configuration Release -Clean -Test -Package # 클린 빌드 + 테스트 + build\Steamless-hwa-v<ver>.zip 생성
   ```
@@ -46,7 +46,8 @@
   - `AutomaticPlugin`: `FirstOrDefault()` 조기 중단 버그 수정(실패 시 후속 호환 플러그인 순차 시도 + 예외 격리).
   - `Variant30.x86/x64`, `Variant31.x86/x64`: `Step5` `AesHelper` `using` 적용으로 비관리 리소스 누수 해결, 전 언패커 7종 경계 검증 강화.
   - `PluginLoader` / `App` / `Steamless.CLI`: 미발견 어셈블리 `null` 영구 캐싱 방지, `ReflectionTypeLoadException` 부분 복구, CLI `--version` 옵션 및 플러그인 예외 격리 추가.
-  - `Steamless.CLI` 업데이트 내성 및 배치 자동화 강화: `--check`(SteamStub 감지 여부 exit code `0`/`2` 판별) 및 `--inplace`(`.orig` 원본 영구 보존 + 업데이트 재패킹 시 `.prev.bak` 백업 후 멱등 교체) 추가.
+  - `Steamless.CLI` 업데이트 내성 및 배치 자동화 강화: `--check`(SteamStub 감지 여부 exit code `0`/`2` 판별), `--inplace`(`.orig` 원본 영구 보존 + 업데이트 재패킹 시 `File.Replace` 기반 원자적 교체·롤백 및 `.prev.bak` 회전, 플러그인 예외 루프와 분리), `--restore`(`.orig` 보존 원자적 복원), 상호 배타적 모드 검증 추가.
+  - PE 리빌더 및 SteamStub 3.x 업데이트 내성 강화: `Pe32File`/`Pe64File` `RebuildSections`에서 전 섹션 최대 가상 끝 기반 `SizeOfImage` 계산 및 무효화된 Authenticode `CertificateTable` 정리(게임 오버레이 보존, 깨진 서명 바이트만 트리밍), `Pe64File.GetAlignment` 오버플로우 방어. `Variant30/31 (x86/x64)` 4종에 어셈블리 패턴 변경 대비 XOR 헤더 시그니처(`0xC0DEC0DF`/`0xC0DEC0DE`) 직접 검증 폴백, 다중 TLS 콜백 순회, `Variant30.x64` TLS 복구 RVA/인덱스 버그 수정 및 `Step5` 복사 경계 검증 추가.
   - `Variant30.x86`: TLS 콜백 fallback 후 시그니처 검증 반전(`== 0xC0DEC0DE` -> `!= 0xC0DEC0DE`) 수정.
   - `Variant31.x64`: `CanProcessFile` 오프셋 보정(`offset >= 0`) 및 `Step4` 코드 섹션 유효성 검증 추가.
   - `Variant21.x86`: `NoEncryption` 분기 `encryptedSize` 누락 수정 및 `DisassembleFile` 비관리 메모리 할당 크기(전체 EXE -> 4096B) 축소.

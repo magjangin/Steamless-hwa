@@ -90,6 +90,50 @@ namespace Steamless.Unpacker.Variant31.x86
         }
 
         /// <summary>
+        /// Attempts to read and XOR-decode a SteamStub 3.1 x86 header immediately preceding the given RVA.
+        /// </summary>
+        private static bool TryDecodeHeaderAtRva(Pe32File pe, uint rva, out SteamStub32Var31Header header, out uint xorKey)
+        {
+            header = default(SteamStub32Var31Header);
+            xorKey = 0;
+
+            var fileOffset = pe.GetFileOffsetFromRva(rva);
+            if (fileOffset < 0xF0 || fileOffset > (uint)pe.FileData.Length)
+                return false;
+
+            var headerData = new byte[0xF0];
+            Array.Copy(pe.FileData, (int)(fileOffset - 0xF0), headerData, 0, 0xF0);
+
+            xorKey = SteamStubHelpers.SteamXor(ref headerData, 0xF0);
+            header = Pe32Helpers.GetStructure<SteamStub32Var31Header>(headerData);
+            return header.Signature == 0xC0DEC0DF;
+        }
+
+        /// <summary>
+        /// Checks whether the PE file has a valid SteamStub 3.1 x86 header at EP or any TLS callback.
+        /// Used as a pattern-independent fallback when stub code changes across Steam updates.
+        /// </summary>
+        private static bool HasValidStubHeaderSignature(Pe32File pe)
+        {
+            if (TryDecodeHeaderAtRva(pe, pe.NtHeaders.OptionalHeader.AddressOfEntryPoint, out _, out _))
+                return true;
+
+            if (pe.TlsCallbacks != null)
+            {
+                var imageBase = pe.NtHeaders.OptionalHeader.ImageBase;
+                foreach (var tlsVa in pe.TlsCallbacks)
+                {
+                    if (tlsVa < imageBase)
+                        continue;
+                    if (TryDecodeHeaderAtRva(pe, pe.GetRvaFromVa(tlsVa), out _, out _))
+                        return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
         /// Processing function called when a file is being unpacked. Allows plugins to check the file
         /// and see if it can handle the file for its intended purpose.
         /// </summary>
@@ -106,37 +150,36 @@ namespace Steamless.Unpacker.Variant31.x86
 
                 // Obtain the bind section data..
                 var bind = f.GetSectionData(".bind");
-
-                // Attempt to locate the known v3.x signature..
-                var variant = Pe32Helpers.FindPattern(bind, "E8 00 00 00 00 50 53 51 52 56 57 55 8B 44 24 1C 2D 05 00 00 00 8B CC 83 E4 F0 51 51 51 50");
-                if (variant == -1)
-                    return false;
-
-                // Version patterns..
-                var variantPatterns = new List<KeyValuePair<string, int>>
-                    {
-                        new KeyValuePair<string, int>("55 8B EC 81 EC ?? ?? ?? ?? 53 ?? ?? ?? ?? ?? 68", 0x10),                 // v3.1     [Original version?]
-                        new KeyValuePair<string, int>("55 8B EC 81 EC ?? ?? ?? ?? 53 ?? ?? ?? ?? ?? 8D 83", 0x16),              // v3.1.1   [Newer, 3.1.1? (Seen 2015?)]
-                        new KeyValuePair<string, int>("55 8B EC 81 EC ?? ?? ?? ?? 56 ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? 8D", 0x10)   // v3.1.2   [Newer, 3.1.2? (Seen late 2017.)]
-                    };
-
-                var headerSize = 0;
-                long offset = 0;
-                foreach (var p in variantPatterns)
+                if (bind != null && bind.Length > 0)
                 {
-                    offset = Pe32Helpers.FindPattern(bind, p.Key);
-                    if (offset == -1 || offset + p.Value + 4 > bind.Length)
-                        continue;
+                    // Attempt to locate the known v3.x signature..
+                    var variant = Pe32Helpers.FindPattern(bind, "E8 00 00 00 00 50 53 51 52 56 57 55 8B 44 24 1C 2D 05 00 00 00 8B CC 83 E4 F0 51 51 51 50");
+                    if (variant != -1)
+                    {
+                        // Version patterns..
+                        var variantPatterns = new List<KeyValuePair<string, int>>
+                            {
+                                new KeyValuePair<string, int>("55 8B EC 81 EC ?? ?? ?? ?? 53 ?? ?? ?? ?? ?? 68", 0x10),                 // v3.1     [Original version?]
+                                new KeyValuePair<string, int>("55 8B EC 81 EC ?? ?? ?? ?? 53 ?? ?? ?? ?? ?? 8D 83", 0x16),              // v3.1.1   [Newer, 3.1.1? (Seen 2015?)]
+                                new KeyValuePair<string, int>("55 8B EC 81 EC ?? ?? ?? ?? 56 ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? 8D", 0x10)   // v3.1.2   [Newer, 3.1.2? (Seen late 2017.)]
+                            };
 
-                    headerSize = BitConverter.ToInt32(bind, (int)offset + p.Value);
-                    break;
+                        foreach (var p in variantPatterns)
+                        {
+                            var offset = Pe32Helpers.FindPattern(bind, p.Key);
+                            if (offset == -1 || offset + p.Value + 4 > bind.Length)
+                                continue;
+
+                            var headerSize = BitConverter.ToInt32(bind, (int)offset + p.Value);
+                            if (headerSize == 0xF0)
+                                return true;
+                            break;
+                        }
+                    }
                 }
 
-                // Ensure valid data was found..
-                if (offset == -1 || headerSize == 0)
-                    return false;
-
-                return headerSize == 0xF0;
+                // Fallback: directly verify the XOR-encoded 0xF0 SteamStub 3.1 header signature (0xC0DEC0DF)..
+                return HasValidStubHeaderSignature(f);
             }
             catch
             {
@@ -210,47 +253,36 @@ namespace Steamless.Unpacker.Variant31.x86
         /// <returns></returns>
         private bool Step1()
         {
-            // Obtain the DRM header data..
-            var fileOffset = this.File.GetFileOffsetFromRva(this.File.NtHeaders.OptionalHeader.AddressOfEntryPoint);
-            if (fileOffset < 0xF0 || fileOffset > (uint)this.File.FileData.Length)
-                return false;
-
-            var headerData = new byte[0xF0];
-            Array.Copy(this.File.FileData, (int)(fileOffset - 0xF0), headerData, 0, 0xF0);
-
-            // Xor decode the header data..
-            this.XorKey = SteamStubHelpers.SteamXor(ref headerData, 0xF0);
-            this.StubHeader = Pe32Helpers.GetStructure<SteamStub32Var31Header>(headerData);
-
-            // Validate the header signature..
-            if (this.StubHeader.Signature == 0xC0DEC0DF)
+            // Try decoding the DRM header immediately before the entry point..
+            if (TryDecodeHeaderAtRva(this.File, this.File.NtHeaders.OptionalHeader.AddressOfEntryPoint, out var epHeader, out var epKey))
+            {
+                this.StubHeader = epHeader;
+                this.XorKey = epKey;
                 return true;
+            }
 
-            // Try again using the Tls callback (if any) as the OEP instead..
-            if (this.File.TlsCallbacks.Count == 0)
+            // Try again using each TLS callback (if any) as the OEP instead..
+            if (this.File.TlsCallbacks == null || this.File.TlsCallbacks.Count == 0)
                 return false;
 
-            // Obtain the DRM header data..
-            fileOffset = this.File.GetRvaFromVa(this.File.TlsCallbacks[0]);
-            fileOffset = this.File.GetFileOffsetFromRva(fileOffset);
-            if (fileOffset < 0xF0 || fileOffset > (uint)this.File.FileData.Length)
-                return false;
+            var imageBase = this.File.NtHeaders.OptionalHeader.ImageBase;
+            foreach (var tlsVa in this.File.TlsCallbacks)
+            {
+                if (tlsVa < imageBase)
+                    continue;
 
-            headerData = new byte[0xF0];
-            Array.Copy(this.File.FileData, (int)(fileOffset - 0xF0), headerData, 0, 0xF0);
+                var tlsRva = this.File.GetRvaFromVa(tlsVa);
+                if (TryDecodeHeaderAtRva(this.File, tlsRva, out var tlsHeader, out var tlsKey))
+                {
+                    this.StubHeader = tlsHeader;
+                    this.XorKey = tlsKey;
+                    this.TlsAsOep = true;
+                    this.TlsOepRva = tlsRva;
+                    return true;
+                }
+            }
 
-            // Xor decode the header data..
-            this.XorKey = SteamStubHelpers.SteamXor(ref headerData, 0xF0);
-            this.StubHeader = Pe32Helpers.GetStructure<SteamStub32Var31Header>(headerData);
-
-            // Validate the header signature..
-            if (this.StubHeader.Signature != 0xC0DEC0DF)
-                return false;
-
-            // Tls was valid for the real oep..
-            this.TlsAsOep = true;
-            this.TlsOepRva = this.File.GetRvaFromVa(this.File.TlsCallbacks[0]);
-            return true;
+            return false;
         }
 
         /// <summary>
@@ -416,9 +448,13 @@ namespace Steamless.Unpacker.Variant31.x86
                 this.Log($" --> {codeSection.SectionName} section is encrypted.", LogMessageType.Debug);
 
                 // Obtain the code section data..
+                var codeFileOffset = this.File.GetFileOffsetFromRva(codeSection.VirtualAddress);
+                if (codeFileOffset > (uint)this.File.FileData.Length || this.StubHeader.CodeSectionRawSize > (uint)this.File.FileData.Length - codeFileOffset)
+                    return false;
+
                 var codeSectionData = new byte[(long)this.StubHeader.CodeSectionRawSize + this.StubHeader.CodeSectionStolenData.Length];
                 Array.Copy(this.StubHeader.CodeSectionStolenData, 0, codeSectionData, 0, this.StubHeader.CodeSectionStolenData.Length);
-                Array.Copy(this.File.FileData, this.File.GetFileOffsetFromRva(codeSection.VirtualAddress), codeSectionData, this.StubHeader.CodeSectionStolenData.Length, (long)this.StubHeader.CodeSectionRawSize);
+                Array.Copy(this.File.FileData, codeFileOffset, codeSectionData, this.StubHeader.CodeSectionStolenData.Length, (long)this.StubHeader.CodeSectionRawSize);
 
                 // Create the AES decryption helper and decrypt the code section data..
                 byte[] data;
@@ -433,6 +469,8 @@ namespace Steamless.Unpacker.Variant31.x86
 
                 // Merge the code section data into the original..
                 var sectionData = this.File.SectionData[this.CodeSectionIndex];
+                if (this.StubHeader.CodeSectionRawSize > (uint)data.Length || this.StubHeader.CodeSectionRawSize > (uint)sectionData.Length)
+                    return false;
                 Array.Copy(data, sectionData, (long)this.StubHeader.CodeSectionRawSize);
 
                 this.CodeSectionData = sectionData;

@@ -72,6 +72,7 @@ namespace Steamless.API.PE32
             this.Sections = new List<NativeApi32.ImageSectionHeader32>();
             this.SectionData = new List<byte[]>();
             this.OverlayData = null;
+            this.OverlayOffset = 0;
             this.TlsDirectory = new NativeApi32.ImageTlsDirectory32();
             this.TlsCallbacks = new List<uint>();
 
@@ -160,6 +161,7 @@ namespace Steamless.API.PE32
                     if (maxRawEnd > 0 && maxRawEnd < (ulong)this.FileData.Length)
                     {
                         var overlayLen = this.FileData.Length - (int)maxRawEnd;
+                        this.OverlayOffset = maxRawEnd;
                         this.OverlayData = new byte[overlayLen];
                         Array.Copy(this.FileData, (int)maxRawEnd, this.OverlayData, 0, overlayLen);
                     }
@@ -392,9 +394,59 @@ namespace Steamless.API.PE32
                 this.Sections[x] = section;
             }
 
-            // Update the size of the image..
+            // Update the size of the image using the maximum virtual end across all sections..
+            ulong maxVirtualEnd = 0;
+            foreach (var s in this.Sections)
+            {
+                var virtualExtent = Math.Max(s.VirtualSize, s.SizeOfRawData);
+                var sectionEnd = (ulong)s.VirtualAddress + virtualExtent;
+                if (sectionEnd > maxVirtualEnd)
+                    maxVirtualEnd = sectionEnd;
+            }
+
             var ntHeaders = this.NtHeaders;
-            ntHeaders.OptionalHeader.SizeOfImage = (uint)this.GetAlignment(this.Sections.Last().VirtualAddress + this.Sections.Last().VirtualSize, this.NtHeaders.OptionalHeader.SectionAlignment);
+            ntHeaders.OptionalHeader.SizeOfImage = maxVirtualEnd > uint.MaxValue
+                ? ntHeaders.OptionalHeader.SizeOfImage
+                : this.GetAlignment((uint)maxVirtualEnd, this.NtHeaders.OptionalHeader.SectionAlignment);
+            this.NtHeaders = ntHeaders;
+
+            // Clear invalidated Authenticode signature directory after PE modification..
+            this.StripInvalidCertificateTable();
+        }
+
+        /// <summary>
+        /// Clears the PE Authenticode CertificateTable directory (which becomes invalid after unpacking)
+        /// and trims trailing certificate bytes from OverlayData while preserving any preceding game overlay.
+        /// </summary>
+        public void StripInvalidCertificateTable()
+        {
+            var ntHeaders = this.NtHeaders;
+            var cert = ntHeaders.OptionalHeader.CertificateTable;
+            if (cert.VirtualAddress == 0 && cert.Size == 0)
+                return;
+
+            if (this.OverlayData != null && this.OverlayOffset > 0)
+            {
+                var overlayEnd = this.OverlayOffset + (ulong)this.OverlayData.Length;
+                var certEnd = (ulong)cert.VirtualAddress + cert.Size;
+                if ((ulong)cert.VirtualAddress >= this.OverlayOffset && certEnd == overlayEnd)
+                {
+                    var keepLen = (int)((ulong)cert.VirtualAddress - this.OverlayOffset);
+                    if (keepLen == 0)
+                    {
+                        this.OverlayData = null;
+                    }
+                    else
+                    {
+                        var trimmed = new byte[keepLen];
+                        Buffer.BlockCopy(this.OverlayData, 0, trimmed, 0, keepLen);
+                        this.OverlayData = trimmed;
+                    }
+                }
+            }
+
+            ntHeaders.OptionalHeader.CertificateTable.VirtualAddress = 0;
+            ntHeaders.OptionalHeader.CertificateTable.Size = 0;
             this.NtHeaders = ntHeaders;
         }
 
@@ -483,6 +535,11 @@ namespace Steamless.API.PE32
         /// Gets or sets the overlay data of the file.
         /// </summary>
         public byte[] OverlayData;
+
+        /// <summary>
+        /// Gets or sets the original file offset where OverlayData starts.
+        /// </summary>
+        public ulong OverlayOffset { get; set; }
 
         /// <summary>
         /// Gets or sets the Tls directory of the file.
